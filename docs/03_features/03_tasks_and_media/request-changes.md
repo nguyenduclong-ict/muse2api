@@ -1,5 +1,25 @@
 # Request changes: Tasks & Media Management
 
+## 2026-11-29 — Thêm cột thời điểm request trên tab Tasks History
+
+- **Yêu cầu:** Bổ sung cột thời điểm request (`Requested At`) vào bảng Tasks History trên màn hình Tasks & Media.
+- **Phân loại:** Feature mở rộng
+- **Đặc tả thay đổi:**
+  - `spec.md`: cập nhật `FR-203` bổ sung hiển thị `created_at` làm cột thời điểm request trên tab Tasks History.
+  - `design.md`: bổ sung cột `Requested At` trước cột `Latency` trong bảng Tasks History.
+- **Quyết định:** Tận dụng trường `created_at` sẵn có từ `GET /admin/tasks` và `GET /admin/tasks/{id}`, hiển thị dạng `YYYY-MM-DD HH:mm:ss` kèm thời gian tương đối ở bảng và trong subtitle của Modal `Task Detail`, đồng thời bỏ fallback thời gian ở cột `Output`.
+- **Task:** triển khai trực tiếp
+
+## 2026-11-27 — Thêm cột Input trên tab Tasks History
+
+- **Yêu cầu:** Bổ sung cột `Input` vào bảng Tasks History trên màn hình Tasks & Media: hiển thị text input cho task `audio` và prompt input cho các loại task khác (`image`, `video`, `chat`).
+- **Phân loại:** Feature mở rộng
+- **Đặc tả thay đổi:**
+  - `spec.md`: cập nhật `FR-203` bổ sung trường `input_preview` trên `GET /admin/tasks`.
+  - `design.md`: bổ sung cột `Input` trong bảng Tasks History.
+- **Quyết định:** Trích xuất `input_preview` ở tầng backend (`db.py`) từ `input_request_json` (fallback về `prompt_preview` cho bản ghi cũ) và vẫn loại bỏ `input_request_json` khỏi payload danh sách.
+- **Task:** triển khai trực tiếp
+
 ## 2026-11-19 — Lưu Input Request của các Task & Modal xem chi tiết
 
 - **Yêu cầu:** Lưu thêm toàn bộ input request của các task vào database và cho phép xem chi tiết trên giao diện Tasks History.

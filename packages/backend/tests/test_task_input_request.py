@@ -15,7 +15,7 @@ if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
 from config import Config
-from db import Database, MAX_INPUT_REQUEST_BYTES, serialize_input_request
+from db import Database, MAX_INPUT_REQUEST_BYTES, extract_task_input_preview, serialize_input_request
 from main import app
 
 
@@ -133,6 +133,70 @@ class TestTaskInputRequestStorage(unittest.TestCase):
         self.assertIsNotNone(detail)
         self.assertEqual(detail["input_request"]["model"], "gpt-4o")
         self.assertEqual(detail["input_request"]["messages"][0]["content"], "Hello world")
+        self.assertEqual(detail["input_preview"], "Hello world")
+
+    def test_extract_task_input_preview_by_type(self):
+        # audio from /v1/audio/speech
+        self.assertEqual(
+            extract_task_input_preview(
+                "audio",
+                prompt_preview="fallback",
+                input_request_json=json.dumps({"model": "muse-tts", "input": "Hello TTS"}),
+            ),
+            "Hello TTS",
+        )
+        # audio from voice_preview prefers sample_text over [Voice Preview] prompt_preview
+        self.assertEqual(
+            extract_task_input_preview(
+                "audio",
+                prompt_preview="[Voice Preview] Moon: Xin chào",
+                input_request_json=json.dumps({"source": "voice_preview", "sample_text": "Xin chào"}),
+            ),
+            "Xin chào",
+        )
+        # audio legacy fallback
+        self.assertEqual(
+            extract_task_input_preview("audio", prompt_preview="Legacy speech text", input_request_json=""),
+            "Legacy speech text",
+        )
+        # image & video
+        for kind in ("image", "video"):
+            self.assertEqual(
+                extract_task_input_preview(
+                    kind,
+                    prompt_preview="fallback",
+                    input_request_json=json.dumps({"prompt": "A mountain sunset"}),
+                ),
+                "A mountain sunset",
+            )
+            self.assertEqual(
+                extract_task_input_preview(kind, prompt_preview="Legacy prompt", input_request_json=""),
+                "Legacy prompt",
+            )
+        # chat with messages (prefers last user message, handles multimodal list content)
+        self.assertEqual(
+            extract_task_input_preview(
+                "chat",
+                prompt_preview="[system]\nBe concise\n\n[user]\nDraw a cat",
+                input_request_json=json.dumps({
+                    "model": "gpt-4o",
+                    "messages": [
+                        {"role": "system", "content": "Be concise"},
+                        {"role": "user", "content": [{"type": "text", "text": "Draw a cat"}]},
+                    ],
+                }),
+            ),
+            "Draw a cat",
+        )
+        # chat with /v1/responses string input
+        self.assertEqual(
+            extract_task_input_preview(
+                "chat",
+                prompt_preview="inst\n\nWrite haiku",
+                input_request_json=json.dumps({"model": "muse-spark", "instructions": "inst", "input": "Write haiku"}),
+            ),
+            "Write haiku",
+        )
 
     def test_admin_and_v1_endpoints_persist_and_serve_input_request(self):
         db = Database(self.cfg)
@@ -204,13 +268,17 @@ class TestTaskInputRequestStorage(unittest.TestCase):
         status, _ = asyncio.run(call_asgi(app, "POST", "/v1/audio/speech", headers=auth_headers, body=tts_body))
         self.assertEqual(status, 200)
 
-        # Check /admin/tasks list omits input_request_json
+        # Check /admin/tasks list omits input_request_json and includes input_preview
         status, list_raw = asyncio.run(call_asgi(app, "GET", "/admin/tasks"))
         self.assertEqual(status, 200)
         list_data = json.loads(list_raw.decode("utf-8"))
         self.assertEqual(list_data["total"], 3)
+        by_type = {item["type"]: item for item in list_data["tasks"]}
         for item in list_data["tasks"]:
             self.assertNotIn("input_request_json", item)
+        self.assertEqual(by_type["audio"]["input_preview"], "Hello world from TTS")
+        self.assertEqual(by_type["image"]["input_preview"], "Sunset over Hanoi")
+        self.assertEqual(by_type["chat"]["input_preview"], "Explain quantum computing")
 
         # Check /admin/tasks/{id} returns parsed input_request
         for item in list_data["tasks"]:

@@ -21,11 +21,11 @@
 [Clear Completed]{outline}
 :::
 
-| Task ID    | Type  | Model      | Account | Status                 | Latency | Output           | Actions                          |
-| ---------- | ----- | ---------- | ------- | ---------------------- | ------- | ---------------- | -------------------------------- |
-| `tsk_9a12` | video | muse-video | muse-01 | ((completed)){success} | 42.1s   | [View MP4]{link} | [View]{outline} [Delete]{danger} |
-| `tsk_9a11` | image | muse-image | muse-02 | ((running)){warning}   | -       | -                | [View]{outline}                  |
-| `tsk_9a10` | chat  | gpt-4o     | muse-01 | ((failed)){danger}     | 3.2s    | Timeout          | [View]{outline} [Delete]{danger} |
+| Task ID    | Type  | Input                                 | Model      | Account | Status                 | Requested At        | Latency | Output           | Actions                          |
+| ---------- | ----- | ------------------------------------- | ---------- | ------- | ---------------------- | ------------------- | ------- | ---------------- | -------------------------------- |
+| `tsk_9a12` | video | A cinematic drone shot over mountains | muse-video | muse-01 | ((completed)){success} | 2026-11-29 22:40:12 | 42.1s   | [View MP4]{link} | [View]{outline} [Delete]{danger} |
+| `tsk_9a11` | image | Sunset over Hanoi                     | muse-image | muse-02 | ((running)){warning}   | 2026-11-29 22:39:05 | -       | -                | [View]{outline}                  |
+| `tsk_9a10` | chat  | Explain quantum computing             | gpt-4o     | muse-01 | ((failed)){danger}     | 2026-11-29 22:35:48 | 3.2s    | Timeout          | [View]{outline} [Delete]{danger} |
 
 ::: modal Task Detail (`tsk_9a12`)
 

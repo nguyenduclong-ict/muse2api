@@ -22,7 +22,7 @@ import {
   Checkbox,
 } from "../components/ui";
 import { useToast } from "../components/Toast";
-import { apiFetch, formatBytes, formatTimeAgo } from "../lib/api";
+import { apiFetch, formatBytes, formatDateTime, formatTimeAgo } from "../lib/api";
 
 interface TaskItem {
   id: string;
@@ -32,6 +32,7 @@ interface TaskItem {
   account_id?: string;
   account_label: string;
   prompt_preview: string;
+  input_preview?: string;
   media_filename: string;
   error_message: string;
   latency_ms: number;
@@ -339,87 +340,139 @@ export function TasksMediaPage() {
                 <table className="w-full text-left text-sm">
                   <thead>
                     <tr className="border-b border-zinc-800 text-xs text-zinc-400">
-                      <th className="py-2 pr-4 font-medium">ID</th>
-                      <th className="py-2 pr-4 font-medium">Type</th>
-                      <th className="py-2 pr-4 font-medium">Account</th>
-                      <th className="py-2 pr-4 font-medium">Status</th>
-                      <th className="py-2 pr-4 font-medium">Latency</th>
+                      <th className="py-2 pr-4 font-medium whitespace-nowrap">ID</th>
+                      <th className="py-2 pr-4 font-medium whitespace-nowrap">Type</th>
+                      <th className="py-2 pr-4 font-medium">Input</th>
+                      <th className="py-2 pr-4 font-medium whitespace-nowrap">Account</th>
+                      <th className="py-2 pr-4 font-medium whitespace-nowrap">Status</th>
+                      <th className="py-2 pr-4 font-medium whitespace-nowrap">Requested At</th>
+                      <th className="py-2 pr-4 font-medium whitespace-nowrap">Latency</th>
                       <th className="py-2 pr-4 font-medium">Output</th>
-                      <th className="py-2 font-medium text-right">Actions</th>
+                      <th className="py-2 font-medium text-right whitespace-nowrap">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-zinc-800/60">
-                    {(tasksData?.tasks || []).map((t) => (
-                      <tr key={t.id} className="hover:bg-zinc-800/30">
-                        <td className="py-2.5 pr-4 font-mono text-xs text-zinc-300">{t.id}</td>
-                        <td className="py-2.5 pr-4 capitalize text-zinc-300">{t.type}</td>
-                        <td className="py-2.5 pr-4 text-zinc-300" title={t.account_id || undefined}>
-                          {t.account_label ? (
-                            <span>{t.account_label}</span>
-                          ) : t.account_id ? (
-                            <span className="font-mono text-xs text-zinc-400">{t.account_id}</span>
-                          ) : (
-                            <span className="text-zinc-500">-</span>
-                          )}
-                        </td>
-                        <td className="py-2.5 pr-4">
-                          <Badge
-                            variant={
-                              t.status === "completed"
-                                ? "success"
-                                : t.status === "failed"
-                                  ? "danger"
-                                  : "warning"
+                    {(tasksData?.tasks || []).map((t) => {
+                      const inputText = (t.input_preview || t.prompt_preview || "").trim();
+                      return (
+                        <tr key={t.id} className="hover:bg-zinc-800/30">
+                          <td className="py-2.5 pr-4 font-mono text-xs text-zinc-300 whitespace-nowrap">
+                            {t.id}
+                          </td>
+                          <td className="py-2.5 pr-4 capitalize text-zinc-300 whitespace-nowrap">
+                            {t.type}
+                          </td>
+                          <td className="py-2.5 pr-4 max-w-[260px] lg:max-w-[360px]">
+                            {inputText ? (
+                              <button
+                                type="button"
+                                title={inputText}
+                                onClick={() => {
+                                  setCopiedInputJson(false);
+                                  setSelectedTaskId(t.id);
+                                }}
+                                className="block w-full text-left text-xs text-zinc-300 hover:text-white transition-colors cursor-pointer line-clamp-2 break-words"
+                              >
+                                {inputText}
+                              </button>
+                            ) : (
+                              <span className="text-xs text-zinc-500">-</span>
+                            )}
+                          </td>
+                          <td
+                            className="py-2.5 pr-4 text-zinc-300 whitespace-nowrap"
+                            title={t.account_id || undefined}
+                          >
+                            {t.account_label ? (
+                              <span>{t.account_label}</span>
+                            ) : t.account_id ? (
+                              <span className="font-mono text-xs text-zinc-400">
+                                {t.account_id}
+                              </span>
+                            ) : (
+                              <span className="text-zinc-500">-</span>
+                            )}
+                          </td>
+                          <td className="py-2.5 pr-4 whitespace-nowrap">
+                            <Badge
+                              variant={
+                                t.status === "completed"
+                                  ? "success"
+                                  : t.status === "failed"
+                                    ? "danger"
+                                    : "warning"
+                              }
+                            >
+                              {t.status}
+                            </Badge>
+                          </td>
+                          <td
+                            className="py-2.5 pr-4 whitespace-nowrap"
+                            title={
+                              t.created_at
+                                ? new Date(t.created_at * 1000).toLocaleString()
+                                : undefined
                             }
                           >
-                            {t.status}
-                          </Badge>
-                        </td>
-                        <td className="py-2.5 pr-4 font-mono text-xs text-zinc-400">
-                          {t.latency_ms ? `${(t.latency_ms / 1000).toFixed(1)}s` : "-"}
-                        </td>
-                        <td className="py-2.5 pr-4 text-xs">
-                          {t.media_filename ? (
-                            <a
-                              href={`/v1/media/${t.media_filename}`}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="inline-flex items-center gap-1 text-blue-400 hover:underline"
-                            >
-                              {t.media_filename} <ExternalLink className="h-3 w-3" />
-                            </a>
-                          ) : t.error_message ? (
-                            <span className="text-rose-400">{t.error_message.slice(0, 60)}</span>
-                          ) : (
-                            <span className="text-zinc-500">{formatTimeAgo(t.created_at)}</span>
-                          )}
-                        </td>
-                        <td className="py-2.5 text-right">
-                          <div className="inline-flex items-center gap-1.5">
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              title="View Task Detail"
-                              onClick={() => {
-                                setCopiedInputJson(false);
-                                setSelectedTaskId(t.id);
-                              }}
-                            >
-                              <Eye className="h-3.5 w-3.5" />
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="danger"
-                              loading={deletingTaskId === t.id}
-                              disabled={t.status === "running"}
-                              onClick={() => deleteTaskMut.mutate(t.id)}
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </Button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
+                            {t.created_at ? (
+                              <div className="leading-tight">
+                                <div className="font-mono text-xs text-zinc-300">
+                                  {formatDateTime(t.created_at)}
+                                </div>
+                                <div className="text-[11px] text-zinc-500">
+                                  {formatTimeAgo(t.created_at)}
+                                </div>
+                              </div>
+                            ) : (
+                              <span className="text-xs text-zinc-500">-</span>
+                            )}
+                          </td>
+                          <td className="py-2.5 pr-4 font-mono text-xs text-zinc-400 whitespace-nowrap">
+                            {t.latency_ms ? `${(t.latency_ms / 1000).toFixed(1)}s` : "-"}
+                          </td>
+                          <td className="py-2.5 pr-4 text-xs">
+                            {t.media_filename ? (
+                              <a
+                                href={`/v1/media/${t.media_filename}`}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-1 text-blue-400 hover:underline"
+                              >
+                                {t.media_filename} <ExternalLink className="h-3 w-3" />
+                              </a>
+                            ) : t.error_message ? (
+                              <span className="text-rose-400">{t.error_message.slice(0, 60)}</span>
+                            ) : (
+                              <span className="text-zinc-500">-</span>
+                            )}
+                          </td>
+                          <td className="py-2.5 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1.5">
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                title="View Task Detail"
+                                onClick={() => {
+                                  setCopiedInputJson(false);
+                                  setSelectedTaskId(t.id);
+                                }}
+                              >
+                                <Eye className="h-3.5 w-3.5" />
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="danger"
+                                loading={deletingTaskId === t.id}
+                                disabled={t.status === "running"}
+                                onClick={() => deleteTaskMut.mutate(t.id)}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </Button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -671,6 +724,7 @@ export function TasksMediaPage() {
                     <span className="capitalize">{taskDetail.type}</span> ·{" "}
                     {taskDetail.model || "-"} ·{" "}
                     {taskDetail.account_label || taskDetail.account_id || "-"} ·{" "}
+                    {formatDateTime(taskDetail.created_at)} ·{" "}
                     {taskDetail.latency_ms ? `${(taskDetail.latency_ms / 1000).toFixed(1)}s` : "-"}
                   </p>
                 )}

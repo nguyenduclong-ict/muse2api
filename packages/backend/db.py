@@ -162,6 +162,91 @@ def serialize_input_request(payload: Any, max_bytes: int = MAX_INPUT_REQUEST_BYT
         raw = json.dumps({"_truncated": True, "preview": raw_preview + _TRUNCATED_SUFFIX}, ensure_ascii=False, separators=(",", ":"))
     return raw
 
+
+def _extract_message_text(msg: Any) -> str:
+    """Extract plain text content from a chat/responses message object."""
+    if isinstance(msg, dict):
+        content = msg.get("content")
+        if isinstance(content, str):
+            return content.strip()
+        if isinstance(content, list):
+            parts = [
+                c.get("text", "").strip()
+                for c in content
+                if isinstance(c, dict)
+                and c.get("type") in ("text", "input_text")
+                and isinstance(c.get("text"), str)
+                and c.get("text", "").strip()
+            ]
+            return " ".join(parts)
+        if isinstance(msg.get("text"), str):
+            return msg["text"].strip()
+        return ""
+    if isinstance(msg, str):
+        return msg.strip()
+    return ""
+
+
+def extract_task_input_preview(
+    task_type: str,
+    prompt_preview: str = "",
+    input_request_json: str = "",
+    max_chars: int = 200,
+) -> str:
+    """Return text input for audio tasks and prompt input for all other task types."""
+    req: Any = None
+    if input_request_json:
+        try:
+            req = json.loads(input_request_json)
+        except (json.JSONDecodeError, TypeError):
+            req = None
+
+    kind = (task_type or "").strip().lower()
+    if kind == "audio":
+        if isinstance(req, dict):
+            for key in ("input", "sample_text", "text"):
+                val = req.get(key)
+                if isinstance(val, str) and val.strip():
+                    return val.strip()[:max_chars]
+        return (prompt_preview or "").strip()[:max_chars]
+
+    if isinstance(req, dict):
+        prompt_val = req.get("prompt")
+        if isinstance(prompt_val, str) and prompt_val.strip():
+            return prompt_val.strip()[:max_chars]
+        if kind == "chat":
+            messages = req.get("messages")
+            if isinstance(messages, list):
+                pairs: list[tuple[str, str]] = []
+                for m in messages:
+                    text = _extract_message_text(m)
+                    if text:
+                        role = str(m.get("role", "")).lower() if isinstance(m, dict) else ""
+                        pairs.append((role, text))
+                for role, text in reversed(pairs):
+                    if role == "user":
+                        return text[:max_chars]
+                if pairs:
+                    return pairs[-1][1][:max_chars]
+
+            resp_input = req.get("input")
+            if isinstance(resp_input, str) and resp_input.strip():
+                return resp_input.strip()[:max_chars]
+            if isinstance(resp_input, list):
+                item_pairs: list[tuple[str, str]] = []
+                for item in resp_input:
+                    text = _extract_message_text(item)
+                    if text:
+                        role = str(item.get("role", "")).lower() if isinstance(item, dict) else ""
+                        item_pairs.append((role, text))
+                for role, text in reversed(item_pairs):
+                    if role == "user":
+                        return text[:max_chars]
+                if item_pairs:
+                    return " ".join(t for _, t in item_pairs)[:max_chars]
+
+    return (prompt_preview or "").strip()[:max_chars]
+
 SUPPORTED_MODEL_TYPES: tuple[str, ...] = ("chat", "image", "video", "speech")
 _SUPPORTED_MODEL_SET: frozenset[str] = frozenset(SUPPORTED_MODEL_TYPES)
 DEFAULT_SUPPORTED_MODELS_JSON: str = json.dumps(list(SUPPORTED_MODEL_TYPES))
@@ -1007,6 +1092,11 @@ class Database:
                     d["input_request"] = {"raw": raw}
             else:
                 d["input_request"] = None
+            d["input_preview"] = extract_task_input_preview(
+                d.get("type", ""),
+                d.get("prompt_preview", "") or "",
+                raw,
+            )
             return d
 
         return self._run(_op)
@@ -1060,13 +1150,23 @@ class Database:
         def _op(conn: sqlite3.Connection) -> list[dict[str, Any]]:
             rows = conn.execute(
                 "SELECT t.id, t.type, t.status, t.account_id, t.model, t.prompt_preview, "
-                "t.session_id, t.media_filename, t.error_message, t.latency_ms, "
+                "t.input_request_json, t.session_id, t.media_filename, t.error_message, t.latency_ms, "
                 "t.created_at, t.updated_at, a.label as account_label FROM tasks t "
                 f"LEFT JOIN accounts a ON t.account_id = a.id {where} "
                 f"ORDER BY t.created_at DESC LIMIT ? OFFSET ?",
                 params,
             ).fetchall()
-            return [dict(r) for r in rows]
+            out: list[dict[str, Any]] = []
+            for r in rows:
+                d = dict(r)
+                raw_ir = d.pop("input_request_json", "") or ""
+                d["input_preview"] = extract_task_input_preview(
+                    d.get("type", ""),
+                    d.get("prompt_preview", "") or "",
+                    raw_ir,
+                )
+                out.append(d)
+            return out
 
         return self._run(_op)
 
