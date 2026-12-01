@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Check,
@@ -146,6 +146,7 @@ export function AccountsPage() {
   const [editAutoReset, setEditAutoReset] = useState(false);
 
   const [resetTarget, setResetTarget] = useState<AccountItem | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<AccountItem | null>(null);
   const [refreshId, setRefreshId] = useState<string | null>(null);
   const [copyId, setCopyId] = useState<string | null>(null);
   const [delId, setDelId] = useState<string | null>(null);
@@ -310,12 +311,26 @@ export function AccountsPage() {
       return apiFetch(`/admin/accounts/${id}`, { method: "DELETE" });
     },
     onSuccess: () => {
+      setDeleteTarget(null);
       toast.info("Account deleted.");
       qc.invalidateQueries({ queryKey: ["accounts"] });
+      qc.invalidateQueries({ queryKey: ["proxies"] });
       qc.invalidateQueries({ queryKey: ["dashboard"] });
     },
+    onError: (err: Error) => toast.error(`Delete failed: ${err.message}`),
     onSettled: () => setDelId(null),
   });
+
+  useEffect(() => {
+    if (!deleteTarget || deleteMut.isPending) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setDeleteTarget(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [deleteTarget, deleteMut.isPending]);
 
   const handleCopyCookie = async (acc: AccountItem) => {
     setCopyId(acc.id);
@@ -480,14 +495,16 @@ export function AccountsPage() {
                           >
                             {acc.id} · {acc.cookie_count} cookies
                           </div>
-                          {acc.last_reset_at != null && acc.last_reset_at > 0 && acc.last_reset_status === "ok" && (
-                            <div
-                              className="truncate font-mono text-[11px] text-zinc-500"
-                              title={`Last Muse reset: ${new Date(acc.last_reset_at * 1000).toLocaleString()}`}
-                            >
-                              Reset {formatTimeAgo(acc.last_reset_at)}
-                            </div>
-                          )}
+                          {acc.last_reset_at != null &&
+                            acc.last_reset_at > 0 &&
+                            acc.last_reset_status === "ok" && (
+                              <div
+                                className="truncate font-mono text-[11px] text-zinc-500"
+                                title={`Last Muse reset: ${new Date(acc.last_reset_at * 1000).toLocaleString()}`}
+                              >
+                                Reset {formatTimeAgo(acc.last_reset_at)}
+                              </div>
+                            )}
                         </td>
                         <td className="py-3 pr-2.5 min-w-0">
                           <div className="flex flex-wrap items-center gap-1">
@@ -593,7 +610,7 @@ export function AccountsPage() {
                               size="sm"
                               variant="danger"
                               loading={delId === acc.id}
-                              onClick={() => deleteMut.mutate(acc.id)}
+                              onClick={() => setDeleteTarget(acc)}
                               title="Delete account"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
@@ -826,6 +843,49 @@ export function AccountsPage() {
                   onClick={() => resetMuseMut.mutate(resetTarget.id)}
                 >
                   Confirm Reset
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {deleteTarget && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
+          onClick={() => {
+            if (!deleteMut.isPending) setDeleteTarget(null);
+          }}
+        >
+          <Card
+            className="w-full max-w-md border-zinc-700 bg-zinc-900"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <CardHeader>
+              <CardTitle>Delete Account — {deleteTarget.label}</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <p className="text-sm text-zinc-300 leading-relaxed">
+                Are you sure you want to delete account{" "}
+                <span className="font-medium text-white">{deleteTarget.label}</span> (
+                <code className="font-mono text-xs text-zinc-200">{deleteTarget.id}</code>)? This
+                will permanently remove its saved cookies, close its active WSS tunnel, and remove
+                it from the account pool.
+              </p>
+              <div className="flex justify-end gap-2 pt-2">
+                <Button
+                  variant="ghost"
+                  onClick={() => setDeleteTarget(null)}
+                  disabled={deleteMut.isPending}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  variant="danger"
+                  loading={deleteMut.isPending}
+                  onClick={() => deleteMut.mutate(deleteTarget.id)}
+                >
+                  Confirm Delete
                 </Button>
               </div>
             </CardContent>

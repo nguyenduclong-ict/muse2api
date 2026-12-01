@@ -1,5 +1,15 @@
 # Request changes: Accounts & Keep-Alive
 
+## 2026-12-01 — Thêm hộp thoại xác nhận khi xóa tài khoản
+
+- **Yêu cầu:** Bổ sung bước xác nhận trước khi xóa tài khoản trên màn hình Accounts để tránh bấm nhầm.
+- **Phân loại:** Feature mở rộng
+- **Đặc tả thay đổi:**
+  - `spec.md`: cập nhật `FR-002` bổ sung yêu cầu mở modal xác nhận trước khi gọi `DELETE /admin/accounts/{id}`.
+  - `design.md`: bổ sung wireframe `::: modal Delete Account` sau `::: modal Reset Muse`.
+- **Quyết định:** Dùng modal xác nhận đồng bộ giao diện với modal `Reset Muse` trong `AccountsPage.tsx`, hiển thị tên (`label`) và `id` tài khoản, khóa đóng modal khi đang gửi request xóa, và invalidate cả query `["proxies"]` sau khi xóa thành công.
+- **Task:** triển khai trực tiếp
+
 ## 2026-11-25 — Khóa nguyên tử chống race condition khi Reset & Bảo vệ Auto-Reset theo `supported_models`
 
 - **Yêu cầu:** Khắc phục khe hở race condition giữa bước kiểm tra `in_flight == 0` của `ResetService` với luồng tiếp nhận request mới trên `WSSPool`, đồng thời siết chặt quy tắc bảo vệ pool của Auto-Reset theo từng `supported_models` thay vì chỉ đếm tổng toàn pool.

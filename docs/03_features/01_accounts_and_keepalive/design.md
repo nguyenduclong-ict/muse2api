@@ -86,5 +86,15 @@ This will permanently delete chat history, files, and active tasks on the **muse
 [Cancel]{ghost} [Confirm Reset]{danger}
 :::
 :::
+
+::: modal Delete Account
+
+### Delete Account — muse-01
+
+Are you sure you want to delete account **muse-01** (`acc_01`)? This will permanently remove its saved cookies, close its active WSS tunnel, and remove it from the account pool.
+::: row {right}
+[Cancel]{ghost} [Confirm Delete]{danger}
+:::
+:::
 :::
 :::
