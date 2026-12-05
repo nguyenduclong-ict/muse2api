@@ -42,10 +42,23 @@ export function OverviewPage() {
 
   const refreshAllMut = useMutation({
     mutationFn: () =>
-      apiFetch<{ results: { ok: boolean }[] }>("/admin/accounts/quota", { method: "POST" }),
+      apiFetch<{ results: { ok: boolean; error?: string }[] }>("/admin/accounts/quota", {
+        method: "POST",
+      }),
     onSuccess: (res) => {
-      const okCount = (res.results || []).filter((r) => r.ok).length;
-      toast.success(`Refreshed quota for ${okCount}/${res.results?.length || 0} enabled accounts.`);
+      const results = res.results || [];
+      const total = results.length;
+      const okCount = results.filter((r) => r.ok).length;
+      const firstErr = results.find((r) => !r.ok && r.error)?.error;
+      if (total > 0 && okCount === 0) {
+        toast.error(`Failed to refresh quota (0/${total})${firstErr ? `: ${firstErr}` : ""}`);
+      } else if (okCount < total) {
+        toast.error(
+          `Refreshed quota for ${okCount}/${total} enabled accounts${firstErr ? ` (${firstErr})` : ""}.`,
+        );
+      } else {
+        toast.success(`Refreshed quota for ${okCount}/${total} enabled accounts.`);
+      }
       qc.invalidateQueries({ queryKey: ["dashboard"] });
       qc.invalidateQueries({ queryKey: ["accounts"] });
     },

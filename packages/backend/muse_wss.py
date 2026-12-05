@@ -1,9 +1,11 @@
 """Pure-Python muse.ai WSS + Noise_XX_25519_AESGCM_SHA256 + Protobuf RPC client."""
 from __future__ import annotations
 
+import concurrent.futures
 import hashlib
 import hmac
 import json
+import logging
 import os
 import queue
 import re
@@ -19,6 +21,8 @@ import websocket
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+logger = logging.getLogger(__name__)
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -612,8 +616,139 @@ def renew_session_http(
     return data
 
 
-_QUOTA_NEXT_ACTION_ID = "40e0249eeae158685b6a8d0c3b203f53dd4f2c7d63"
-_UPDATE_USER_PREFERENCES_NEXT_ACTION_ID = "40076d65709b71539d10a9f0f52656ee03877e4d17"
+_QUOTA_NEXT_ACTION_ID = "406cd44441421b58cea8309747129141947de9f499"
+_UPDATE_USER_PREFERENCES_NEXT_ACTION_ID = "40518ddfdf9b262afd43b4bcfc047a530bf6081ee7"
+
+_NEXT_ACTION_LOCK = threading.Lock()
+_NEXT_ACTION_CACHE: dict[str, str] = {
+    "fetchSubscriptionAction": _QUOTA_NEXT_ACTION_ID,
+    "updateUserPreferencesAction": _UPDATE_USER_PREFERENCES_NEXT_ACTION_ID,
+}
+_NEXT_ACTION_FAILED_AT: dict[tuple[str, str], float] = {}
+_NEXT_ACTION_FAIL_COOLDOWN_S = 60.0
+_SERVER_ACTION_REF_RE = re.compile(
+    r'createServerReference\)\s*\(\s*["\']([0-9a-f]{40,42})["\'][^)]{0,200}["\']([A-Za-z0-9_]+)["\']'
+)
+_NEXT_CHUNK_URL_RE = re.compile(r'/_next/static/[^"\'\s<>\\]+\.js')
+_NEXT_CHUNK_REF_RE = re.compile(r'static/(?:immutable/)?chunks/[A-Za-z0-9_.-]+\.js')
+
+
+def _is_action_not_found_response(resp: requests.Response) -> bool:
+    return resp.status_code == 409 or resp.headers.get("x-nextjs-action-not-found") == "1"
+
+
+def get_next_action_id(action_name: str, default: str = "") -> str:
+    with _NEXT_ACTION_LOCK:
+        return _NEXT_ACTION_CACHE.get(action_name) or default
+
+
+def _discover_next_action_id(
+    action_name: str,
+    *,
+    stale_id: str,
+    cookies: dict[str, str],
+    proxy_url: str = "",
+    page_path: str = "/thread/new",
+    seed_html: str = "",
+    timeout: float = 15.0,
+    max_depth: int = 2,
+) -> str | None:
+    """Discover a rotated Next.js Server Action ID from muse.ai JS chunks."""
+    with _NEXT_ACTION_LOCK:
+        global _QUOTA_NEXT_ACTION_ID, _UPDATE_USER_PREFERENCES_NEXT_ACTION_ID
+        cached = _NEXT_ACTION_CACHE.get(action_name)
+        if cached and cached != stale_id:
+            return cached
+        last_fail = _NEXT_ACTION_FAILED_AT.get((action_name, stale_id), 0.0)
+        if time.time() - last_fail < _NEXT_ACTION_FAIL_COOLDOWN_S:
+            return None
+
+        proxies = requests_proxies(proxy_url)
+        sess = requests.Session()
+        adapter = requests.adapters.HTTPAdapter(pool_connections=12, pool_maxsize=12)
+        sess.mount("https://", adapter)
+        try:
+            if not seed_html:
+                r_page = sess.get(
+                    f"https://muse.ai{page_path}",
+                    headers={"Cookie": cookies_to_header(cookies), "User-Agent": USER_AGENT},
+                    proxies=proxies,
+                    timeout=timeout,
+                    allow_redirects=False,
+                )
+                if r_page.status_code in (401, 403):
+                    raise MuseAuthError(f"Next-Action discovery HTTP {r_page.status_code} ({page_path})")
+                if r_page.status_code != 200:
+                    _NEXT_ACTION_FAILED_AT[(action_name, stale_id)] = time.time()
+                    return None
+                seed_html = r_page.text
+
+            current_urls = sorted(set(_NEXT_CHUNK_URL_RE.findall(seed_html)))
+            seen = set(current_urls)
+            discovered: dict[str, str] = {}
+            disc_lock = threading.Lock()
+            stop_ev = threading.Event()
+            chunk_timeout = min(10.0, timeout)
+
+            for depth in range(max_depth):
+                if not current_urls or stop_ev.is_set():
+                    break
+                next_urls: list[str] = []
+
+                def _scan_chunk(chunk_url: str) -> None:
+                    if stop_ev.is_set():
+                        return
+                    try:
+                        rc = sess.get(
+                            f"https://muse.ai{chunk_url}",
+                            headers={"User-Agent": USER_AGENT},
+                            proxies=proxies,
+                            timeout=chunk_timeout,
+                        )
+                    except Exception:
+                        return
+                    if rc.status_code != 200:
+                        return
+                    txt = rc.text
+                    matches = _SERVER_ACTION_REF_RE.findall(txt)
+                    refs: list[str] = []
+                    if not stop_ev.is_set() and depth + 1 < max_depth:
+                        refs = _NEXT_CHUNK_REF_RE.findall(txt)
+                    with disc_lock:
+                        for h_val, a_name in matches:
+                            discovered[a_name] = h_val
+                            if a_name == action_name:
+                                stop_ev.set()
+                        if not stop_ev.is_set():
+                            for ref in refs:
+                                full_ref = "/_next/" + ref
+                                if full_ref not in seen:
+                                    seen.add(full_ref)
+                                    next_urls.append(full_ref)
+
+                with concurrent.futures.ThreadPoolExecutor(max_workers=12) as ex:
+                    list(ex.map(_scan_chunk, current_urls))
+                current_urls = next_urls
+
+            for a_name, h_val in discovered.items():
+                if a_name == action_name or a_name in _NEXT_ACTION_CACHE:
+                    _NEXT_ACTION_CACHE[a_name] = h_val
+                    if a_name == "fetchSubscriptionAction":
+                        _QUOTA_NEXT_ACTION_ID = h_val
+                    elif a_name == "updateUserPreferencesAction":
+                        _UPDATE_USER_PREFERENCES_NEXT_ACTION_ID = h_val
+
+            new_id = discovered.get(action_name)
+            if new_id and new_id != stale_id:
+                _NEXT_ACTION_FAILED_AT.pop((action_name, stale_id), None)
+                logger.info("Discovered rotated Next-Action ID for %s: %s -> %s", action_name, stale_id, new_id)
+                return new_id
+
+            _NEXT_ACTION_FAILED_AT[(action_name, stale_id)] = time.time()
+            logger.warning("Failed to discover new Next-Action ID for %s (stale=%s)", action_name, stale_id)
+            return None
+        finally:
+            sess.close()
 
 
 def fetch_live_session_http(cookies: dict[str, str], proxy_url: str = "", timeout: float = 20.0) -> dict[str, Any]:
@@ -723,24 +858,41 @@ def sync_vm_selection_best_effort(
             "expectedVmSelectionRevision": int(expected_revision),
             "expectedVmSelectionOwnerId": owner_id,
         }]
-        r_pref = requests.post(
-            "https://muse.ai/settings",
-            headers={
-                "Cookie": cookie_hdr,
-                "User-Agent": USER_AGENT,
-                "Origin": "https://muse.ai",
-                "Referer": "https://muse.ai/settings",
-                "next-action": _UPDATE_USER_PREFERENCES_NEXT_ACTION_ID,
-                "Accept": "text/x-component",
-                "Content-Type": "text/plain;charset=UTF-8",
-                "sec-fetch-site": "same-origin",
-                "sec-fetch-mode": "cors",
-                "sec-fetch-dest": "empty",
-            },
-            data=json.dumps(payload),
-            proxies=proxies,
-            timeout=timeout,
-        )
+        def _post_pref(aid: str) -> requests.Response:
+            return requests.post(
+                "https://muse.ai/settings",
+                headers={
+                    "Cookie": cookie_hdr,
+                    "User-Agent": USER_AGENT,
+                    "Origin": "https://muse.ai",
+                    "Referer": "https://muse.ai/settings",
+                    "next-action": aid,
+                    "Accept": "text/x-component",
+                    "Content-Type": "text/plain;charset=UTF-8",
+                    "sec-fetch-site": "same-origin",
+                    "sec-fetch-mode": "cors",
+                    "sec-fetch-dest": "empty",
+                },
+                data=json.dumps(payload),
+                proxies=proxies,
+                timeout=timeout,
+            )
+
+        action_id = get_next_action_id("updateUserPreferencesAction", _UPDATE_USER_PREFERENCES_NEXT_ACTION_ID)
+        r_pref = _post_pref(action_id)
+        if _is_action_not_found_response(r_pref):
+            new_id = _discover_next_action_id(
+                "updateUserPreferencesAction",
+                stale_id=action_id,
+                cookies=cookies,
+                proxy_url=proxy_url,
+                page_path="/settings",
+                seed_html=r_set.text,
+                timeout=timeout,
+                max_depth=2,
+            )
+            if new_id:
+                r_pref = _post_pref(new_id)
         return r_pref.status_code == 200
     except Exception:
         return False
@@ -748,31 +900,53 @@ def sync_vm_selection_best_effort(
 
 def fetch_quota_http(cookies: dict[str, str], proxy_url: str = "", timeout: float = 15.0) -> dict[str, Any]:
     """Fetch real subscription & usage quota via muse.ai Next-Action Server Action."""
-    headers = {
-        "Cookie": cookies_to_header(cookies),
-        "User-Agent": USER_AGENT,
-        "Origin": "https://muse.ai",
-        "Referer": "https://muse.ai/thread/new",
-        "next-action": _QUOTA_NEXT_ACTION_ID,
-        "Accept": "text/x-component",
-        "Content-Type": "text/plain;charset=UTF-8",
-        "sec-fetch-site": "same-origin",
-        "sec-fetch-mode": "cors",
-        "sec-fetch-dest": "empty",
-    }
-    r = requests.post(
-        "https://muse.ai/thread/new",
-        headers=headers,
-        data=json.dumps([{"includeAgreement": True}]),
-        proxies=requests_proxies(proxy_url),
-        timeout=timeout,
-    )
+    proxies = requests_proxies(proxy_url)
+
+    def _post_quota(aid: str) -> requests.Response:
+        headers = {
+            "Cookie": cookies_to_header(cookies),
+            "User-Agent": USER_AGENT,
+            "Origin": "https://muse.ai",
+            "Referer": "https://muse.ai/thread/new",
+            "next-action": aid,
+            "Accept": "text/x-component",
+            "Content-Type": "text/plain;charset=UTF-8",
+            "sec-fetch-site": "same-origin",
+            "sec-fetch-mode": "cors",
+            "sec-fetch-dest": "empty",
+        }
+        return requests.post(
+            "https://muse.ai/thread/new",
+            headers=headers,
+            data=json.dumps([{"includeAgreement": True}]),
+            proxies=proxies,
+            timeout=timeout,
+        )
+
+    action_id = get_next_action_id("fetchSubscriptionAction", _QUOTA_NEXT_ACTION_ID)
+    r = _post_quota(action_id)
+    if _is_action_not_found_response(r):
+        new_id = _discover_next_action_id(
+            "fetchSubscriptionAction",
+            stale_id=action_id,
+            cookies=cookies,
+            proxy_url=proxy_url,
+            page_path="/thread/new",
+            timeout=timeout,
+            max_depth=2,
+        )
+        if new_id:
+            r = _post_quota(new_id)
+
     if r.status_code == 401:
         raise MuseAuthError("Quota check HTTP 401 (session expired)")
+    if _is_action_not_found_response(r):
+        raise MuseWSSError(f"Quota check HTTP {r.status_code} (Next-Action ID unavailable)")
     if r.status_code != 200:
         raise MuseWSSError(f"Quota check HTTP {r.status_code}")
 
     sub: dict[str, Any] | None = None
+    action_err = ""
     for line in r.text.splitlines():
         if ":" not in line:
             continue
@@ -781,11 +955,14 @@ def fetch_quota_http(cookies: dict[str, str], proxy_url: str = "", timeout: floa
             obj = json.loads(payload_str)
         except json.JSONDecodeError:
             continue
-        if isinstance(obj, dict) and "subscription" in obj:
-            sub = obj.get("subscription") or {}
-            break
+        if isinstance(obj, dict):
+            if "subscription" in obj and obj.get("subscription"):
+                sub = obj.get("subscription") or {}
+                break
+            if obj.get("success") is False and obj.get("error"):
+                action_err = str(obj.get("error"))
     if not sub:
-        raise MuseWSSError("Quota payload not found in Next-Action response")
+        raise MuseWSSError(f"Quota action failed: {action_err}" if action_err else "Quota payload not found in Next-Action response")
 
     usage = sub.get("usage") or {}
     tier = sub.get("tier") or {}

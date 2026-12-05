@@ -1,4 +1,5 @@
 import { Clock, Sparkles, Zap } from "lucide-react";
+import { formatDateTime, formatTimeAgo } from "../lib/api";
 
 export interface QuotaInfo {
   plan?: string;
@@ -34,7 +35,12 @@ function shortExtraLeft(extraRemaining?: string): string {
 }
 
 export function QuotaBars({ quota }: { quota?: QuotaInfo }) {
-  if (!quota || (!quota.plan && typeof quota.weekly_pct !== "number" && !quota.extra_remaining)) {
+  if (
+    !quota ||
+    (typeof quota.weekly_pct !== "number" &&
+      typeof quota.extra_pct !== "number" &&
+      !quota.extra_remaining)
+  ) {
     return <span className="text-xs text-zinc-500">Not checked</span>;
   }
 
@@ -46,7 +52,14 @@ export function QuotaBars({ quota }: { quota?: QuotaInfo }) {
     typeof quota.extra_pct === "number" ? Math.max(0, Math.min(100, 100 - quota.extra_pct)) : null;
 
   return (
-    <div className="flex flex-col gap-1.5 w-full max-w-52">
+    <div
+      className="flex flex-col gap-1.5 w-full max-w-52"
+      title={
+        quota.checked_at
+          ? `Updated ${formatTimeAgo(quota.checked_at)} (${formatDateTime(quota.checked_at)})`
+          : undefined
+      }
+    >
       {weeklyRem !== null && (
         <div className="relative overflow-hidden rounded-md border border-zinc-800/90 bg-zinc-950/90 px-2.5 pt-1.5 pb-2">
           <div className="flex items-center justify-between gap-2 text-[11px] leading-none">

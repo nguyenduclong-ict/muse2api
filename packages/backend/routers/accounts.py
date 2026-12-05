@@ -4,6 +4,7 @@ from __future__ import annotations
 import concurrent.futures
 import io
 import json
+import logging
 import os
 import secrets
 import time
@@ -15,9 +16,10 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
 from db import normalize_supported_models, parse_supported_models
-from muse_wss import cookies_to_header, fetch_quota_http
+from muse_wss import MuseAuthError, cookies_to_header, fetch_quota_http
 from services.cookie_parser import mask_cookies, mask_proxy, parse_cookies
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/admin", tags=["accounts"])
 
 
@@ -117,26 +119,63 @@ def export_accounts(request: Request):
     )
 
 
+def _fetch_and_save_quota(app_state: Any, acc: dict[str, Any]) -> dict[str, Any]:
+    """Fetch quota for one account with One-Tap recovery and resetting-safe DB updates."""
+    db = app_state.db
+    pool = app_state.wss_pool
+    keepalive = getattr(app_state, "keepalive", None)
+    aid = acc["id"]
+    cookies = json.loads(acc["cookies_json"])
+    proxy_url = acc.get("effective_proxy_url") or ""
+
+    try:
+        try:
+            q = fetch_quota_http(cookies, proxy_url=proxy_url)
+        except MuseAuthError as auth_exc:
+            if keepalive is not None and (cookies.get("__Host-hatch_one_tap") or "").strip():
+                reauth_res = keepalive.reauth_account(aid, close_wss=True)
+                if reauth_res.get("ok"):
+                    fresh = db.get_account(aid) or acc
+                    fresh_cookies = json.loads(fresh["cookies_json"])
+                    fresh_proxy = fresh.get("effective_proxy_url") or ""
+                    q = fetch_quota_http(fresh_cookies, proxy_url=fresh_proxy)
+                else:
+                    raise auth_exc
+            else:
+                raise auth_exc
+
+        cur = db.get_account(aid)
+        if cur and cur.get("status") != "resetting" and not pool.is_resetting(aid):
+            updates: dict[str, Any] = {"quota_json": json.dumps(q)}
+            if cur.get("status") in ("unknown", "healthy", "expired"):
+                updates["status"] = "healthy"
+                updates["last_error"] = ""
+            db.update_account(aid, **updates)
+        return {"account_id": aid, "ok": True, "quota": q}
+    except MuseAuthError as exc:
+        logger.warning("Quota fetch auth error for %s: %s", aid, exc)
+        cur = db.get_account(aid)
+        if cur and cur.get("status") != "resetting" and not pool.is_resetting(aid):
+            db.update_account(aid, status="expired", last_error=str(exc))
+        return {"account_id": aid, "ok": False, "error": str(exc)}
+    except Exception as exc:
+        logger.warning("Quota fetch failed for %s: %s", aid, exc)
+        return {"account_id": aid, "ok": False, "error": str(exc)}
+
+
 @router.post("/accounts/quota")
 def refresh_all_quotas(request: Request):
     db = request.app.state.db
-    enabled_accs = [a for a in db.list_accounts() if a["enabled"]]
-
-    def _check(acc: dict[str, Any]) -> dict[str, Any]:
-        aid = acc["id"]
-        cookies = json.loads(acc["cookies_json"])
-        proxy_url = acc.get("effective_proxy_url") or ""
-        try:
-            q = fetch_quota_http(cookies, proxy_url=proxy_url)
-            db.update_account(aid, quota_json=json.dumps(q), status="healthy", last_error="")
-            return {"account_id": aid, "ok": True, "quota": q}
-        except Exception as exc:
-            return {"account_id": aid, "ok": False, "error": str(exc)}
+    pool = request.app.state.wss_pool
+    enabled_accs = [
+        a for a in db.list_accounts()
+        if a["enabled"] and a.get("status") != "resetting" and not pool.is_resetting(a["id"])
+    ]
 
     results = []
     if enabled_accs:
         with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(enabled_accs))) as ex:
-            results = list(ex.map(_check, enabled_accs))
+            results = list(ex.map(lambda a: _fetch_and_save_quota(request.app.state, a), enabled_accs))
     return {"results": results}
 
 
@@ -187,8 +226,8 @@ def create_account(body: AccountCreateReq, request: Request):
             eff_proxy = fresh_acc.get("effective_proxy_url") or ""
             q = fetch_quota_http(fresh_cookies, proxy_url=eff_proxy)
             db.update_account(aid, quota_json=json.dumps(q))
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Initial quota fetch failed for %s: %s", aid, exc)
     acc = db.get_account(aid) or acc
     return {"account": _serialize_account(acc, pool.is_connected(aid)), "test": test_res}
 
@@ -279,10 +318,11 @@ def test_account(account_id: str, request: Request):
 @router.post("/accounts/{account_id}/quota")
 def check_quota(account_id: str, request: Request):
     db = request.app.state.db
+    pool = request.app.state.wss_pool
     acc = db.get_account(account_id)
     if not acc:
         raise HTTPException(status_code=404, detail="Account not found")
-    if acc.get("status") == "resetting":
+    if acc.get("status") == "resetting" or pool.is_resetting(account_id):
         return {
             "ok": False,
             "account_id": account_id,
@@ -290,14 +330,15 @@ def check_quota(account_id: str, request: Request):
             "error": "Account is currently resetting",
             "account": _serialize_account(acc, pool.is_connected(account_id)),
         }
-    cookies = json.loads(acc["cookies_json"])
-    proxy_url = acc.get("effective_proxy_url") or ""
-    try:
-        quota = fetch_quota_http(cookies, proxy_url=proxy_url)
-        db.update_account(account_id, quota_json=json.dumps(quota), status="healthy", last_error="")
-        return {"ok": True, "quota": quota}
-    except Exception as exc:
-        return {"ok": False, "quota": json.loads(acc.get("quota_json") or "{}"), "error": str(exc)}
+    res = _fetch_and_save_quota(request.app.state, acc)
+    if res.get("ok"):
+        return {"ok": True, "quota": res["quota"]}
+    latest = db.get_account(account_id) or acc
+    return {
+        "ok": False,
+        "quota": json.loads(latest.get("quota_json") or "{}"),
+        "error": res.get("error", "Quota check failed"),
+    }
 
 
 def _refresh_account_full(app_state: Any, account_id: str) -> dict[str, Any]:
@@ -309,7 +350,7 @@ def _refresh_account_full(app_state: Any, account_id: str) -> dict[str, Any]:
     acc = db.get_account(account_id)
     if not acc:
         raise HTTPException(status_code=404, detail="Account not found")
-    if acc.get("status") == "resetting":
+    if acc.get("status") == "resetting" or pool.is_resetting(account_id):
         return {
             "ok": False,
             "account_id": account_id,
@@ -342,6 +383,7 @@ def _refresh_account_full(app_state: Any, account_id: str) -> dict[str, Any]:
         quota = fetch_quota_http(cookies, proxy_url=proxy_url)
         db.update_account(account_id, quota_json=json.dumps(quota))
     except Exception as exc:
+        logger.warning("Refresh quota fetch failed for %s: %s", account_id, exc)
         quota_err = str(exc)
 
     updated = db.get_account(account_id) or acc
@@ -366,7 +408,11 @@ def refresh_account(account_id: str, request: Request):
 @router.post("/accounts/refresh")
 def refresh_all_accounts(request: Request):
     db = request.app.state.db
-    enabled_accs = [a for a in db.list_accounts() if a["enabled"] and a.get("status") != "resetting"]
+    pool = request.app.state.wss_pool
+    enabled_accs = [
+        a for a in db.list_accounts()
+        if a["enabled"] and a.get("status") != "resetting" and not pool.is_resetting(a["id"])
+    ]
     results: list[dict[str, Any]] = []
     if enabled_accs:
         with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(enabled_accs))) as ex:

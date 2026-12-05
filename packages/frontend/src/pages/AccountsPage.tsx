@@ -282,14 +282,27 @@ export function AccountsPage() {
 
   const refreshAllMut = useMutation({
     mutationFn: () =>
-      apiFetch<{ results: { ok: boolean }[] }>("/admin/accounts/refresh", {
+      apiFetch<{ results: { ok: boolean; error?: string }[] }>("/admin/accounts/refresh", {
         method: "POST",
       }),
     onSuccess: (res) => {
-      const okCount = (res.results || []).filter((r) => r.ok).length;
-      toast.success(
-        `Refreshed ${okCount}/${res.results?.length || 0} enabled accounts (status, WSS & quota).`,
-      );
+      const results = res.results || [];
+      const total = results.length;
+      const okCount = results.filter((r) => r.ok).length;
+      const firstErr = results.find((r) => !r.ok && r.error)?.error;
+      if (total > 0 && okCount === 0) {
+        toast.error(
+          `Failed to refresh accounts (0/${total})${firstErr ? `: ${firstErr}` : ""}`,
+        );
+      } else if (okCount < total) {
+        toast.error(
+          `Refreshed ${okCount}/${total} enabled accounts${firstErr ? ` (${firstErr})` : ""}.`,
+        );
+      } else {
+        toast.success(
+          `Refreshed ${okCount}/${total} enabled accounts (status, WSS & quota).`,
+        );
+      }
       qc.invalidateQueries({ queryKey: ["accounts"] });
       qc.invalidateQueries({ queryKey: ["dashboard"] });
     },
