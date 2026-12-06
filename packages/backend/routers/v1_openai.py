@@ -4,7 +4,9 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import math
 import os
+import re
 import secrets
 import threading
 import time
@@ -208,20 +210,111 @@ def _extract_chat_prompt_and_refs(messages: list[dict[str, Any]], top_prompt: st
     return prompt, refs
 
 
+_STANDARD_ASPECT_RATIOS: tuple[tuple[str, float], ...] = (
+    ("1:1", 1.0),
+    ("16:9", 16 / 9),
+    ("9:16", 9 / 16),
+    ("4:3", 4 / 3),
+    ("3:4", 3 / 4),
+    ("3:2", 3 / 2),
+    ("2:3", 2 / 3),
+    ("4:5", 4 / 5),
+    ("5:4", 5 / 4),
+    ("21:9", 21 / 9),
+    ("9:21", 9 / 21),
+)
+_STANDARD_RATIO_SET: frozenset[str] = frozenset(name for name, _ in _STANDARD_ASPECT_RATIOS)
+_RATIO_COLON_RE = re.compile(r"^\s*(\d+)\s*:\s*(\d+)\s*$")
+_RATIO_DIMS_RE = re.compile(r"^\s*(\d+)\s*[xX×*]\s*(\d+)\s*$")
+
+
+def _orientation_label(w: int, h: int) -> str:
+    if w < h:
+        return "vertical portrait"
+    if w > h:
+        return "horizontal landscape"
+    return "square"
+
+
+def _snap_standard_ratio(w: int, h: int, *, snap_tolerance: float = 0.10) -> str:
+    g = math.gcd(w, h)
+    reduced = f"{w // g}:{h // g}"
+    if reduced in _STANDARD_RATIO_SET:
+        return reduced
+    target = w / h
+    best_name, best_val = min(
+        _STANDARD_ASPECT_RATIOS,
+        key=lambda item: abs(math.log(target / item[1])),
+    )
+    if abs(math.log(target / best_val)) <= snap_tolerance:
+        return best_name
+    return reduced
+
+
+def _normalize_aspect_ratio(raw: str | None, default: str = "16:9") -> tuple[str, str | None]:
+    """Convert WxH dimensions, orientation keywords, or ratios into a canonical (ratio, orientation)."""
+    val = (raw or "").strip()
+    if not val or val.lower() == "auto":
+        val = default
+
+    low = val.lower()
+    if low in ("portrait", "vertical"):
+        return "9:16", "vertical portrait"
+    if low in ("landscape", "horizontal"):
+        return "16:9", "horizontal landscape"
+    if low == "square":
+        return "1:1", "square"
+
+    m = _RATIO_COLON_RE.match(val)
+    if m:
+        w, h = int(m.group(1)), int(m.group(2))
+        if w <= 0 or h <= 0:
+            return _normalize_aspect_ratio(default, default)
+        if max(w, h) >= 100:
+            return _snap_standard_ratio(w, h), _orientation_label(w, h)
+        g = math.gcd(w, h)
+        return f"{w // g}:{h // g}", _orientation_label(w, h)
+
+    m = _RATIO_DIMS_RE.match(val)
+    if m:
+        w, h = int(m.group(1)), int(m.group(2))
+        if w <= 0 or h <= 0:
+            return _normalize_aspect_ratio(default, default)
+        return _snap_standard_ratio(w, h), _orientation_label(w, h)
+
+    return val, None
+
+
 def _build_media_prompt(kind: str, prompt: str, ratio: str | None, duration: int | None = None,
                         resolution: str | None = None, extra: str | None = None, has_refs: bool = False) -> str:
     specs = []
     if duration:
         specs.append(f"{duration}s")
-    if ratio:
-        specs.append(ratio)
+    canonical_ratio: str | None = None
+    orientation: str | None = None
+    if ratio and ratio.strip():
+        canonical_ratio, orientation = _normalize_aspect_ratio(ratio)
+        specs.append(f"{canonical_ratio} {orientation}" if orientation else canonical_ratio)
     if resolution:
         specs.append(resolution)
     spec_str = f" ({', '.join(specs)})" if specs else ""
-    action = f"Using the attached reference media, generate a {kind}{spec_str}" if has_refs else f"Generate a {kind}{spec_str}"
+    article = "an" if kind[:1].lower() in ("a", "e", "i", "o", "u") else "a"
+    action = (
+        f"Using the attached reference media, generate {article} {kind}{spec_str}"
+        if has_refs
+        else f"Generate {article} {kind}{spec_str}"
+    )
     full = f"{action}: {prompt}"
     if extra:
         full = f"{full}\n{extra}"
+    if canonical_ratio:
+        orient_hint = f" ({orientation})" if orientation else ""
+        full = (
+            f"{full}\n\n"
+            f"[Strict Output Format Requirement: Generate the {kind} strictly with aspect ratio "
+            f"{canonical_ratio}{orient_hint}. This aspect ratio overrides any conflicting framing, "
+            f"aspect ratio, or orientation mentioned in the prompt text or reference media.]"
+        )
     return full
 
 
@@ -432,7 +525,8 @@ def images_generations(body: ImageGenReq, request: Request):
         _ensure_async_capability_or_503(pool, "image")
     else:
         _wait_capability_or_503(pool, "image", timeout=timeout)
-    ratio = body.aspect_ratio or body.size or "16:9"
+    raw_ratio = (body.aspect_ratio or "").strip() or (body.size or "").strip() or "16:9"
+    ratio, _ = _normalize_aspect_ratio(raw_ratio)
     prompt = _build_media_prompt("image", body.prompt, ratio, extra=body.extra, has_refs=bool(refs))
     task_id = f"img_{secrets.token_hex(6)}"
     input_payload = body.model_dump(by_alias=True, exclude_none=True)
@@ -490,6 +584,7 @@ async def images_edits(request: Request):
     ct = (request.headers.get("content-type") or "").lower()
     prompt = ""
     model = "muse-image"
+    raw_ratio = "16:9"
     ratio = "16:9"
     extra = None
     response_format = "url"
@@ -504,7 +599,14 @@ async def images_edits(request: Request):
         form = await request.form()
         prompt = str(form.get("prompt") or "").strip()
         model = str(form.get("model") or "muse-image")
-        ratio = str(form.get("aspect_ratio") or form.get("size") or "16:9")
+        raw_ar = form.get("aspect_ratio")
+        raw_sz = form.get("size")
+        raw_ratio = (
+            (str(raw_ar).strip() if raw_ar is not None else "")
+            or (str(raw_sz).strip() if raw_sz is not None else "")
+            or "16:9"
+        )
+        ratio, _ = _normalize_aspect_ratio(raw_ratio)
         extra = str(form.get("extra")) if form.get("extra") else None
         response_format = str(form.get("response_format") or "url")
         async_flag = str(form.get("async") or "").lower() in ("1", "true")
@@ -536,7 +638,14 @@ async def images_edits(request: Request):
         json_body = body
         prompt = str(body.get("prompt") or "").strip()
         model = str(body.get("model") or "muse-image")
-        ratio = str(body.get("aspect_ratio") or body.get("size") or "16:9")
+        raw_ar = body.get("aspect_ratio")
+        raw_sz = body.get("size")
+        raw_ratio = (
+            (str(raw_ar).strip() if raw_ar is not None else "")
+            or (str(raw_sz).strip() if raw_sz is not None else "")
+            or "16:9"
+        )
+        ratio, _ = _normalize_aspect_ratio(raw_ratio)
         extra = body.get("extra")
         response_format = str(body.get("response_format") or "url")
         async_flag = bool(body.get("async", False))
@@ -563,7 +672,7 @@ async def images_edits(request: Request):
         else {
             "prompt": prompt,
             "model": model,
-            "aspect_ratio": ratio,
+            "aspect_ratio": raw_ratio,
             "extra": extra,
             "response_format": response_format,
             "async": async_flag,
@@ -637,7 +746,8 @@ def create_image_task(
 
     refs = _load_refs_or_400(_collect_ref_items(body), cfg)
     _ensure_async_capability_or_503(pool, "image")
-    ratio = body.aspect_ratio or body.size or "16:9"
+    raw_ratio = (body.aspect_ratio or "").strip() or (body.size or "").strip() or "16:9"
+    ratio, _ = _normalize_aspect_ratio(raw_ratio)
     prompt = _build_media_prompt("image", body.prompt, ratio, extra=body.extra, has_refs=bool(refs))
     timeout = float(body.timeout or 300)
 
@@ -685,7 +795,8 @@ def create_video_task(body: VideoGenReq, request: Request):
     cfg = request.app.state.cfg
     refs = _load_refs_or_400(_collect_ref_items(body), cfg)
     _ensure_async_capability_or_503(pool, "video")
-    ratio = body.aspect_ratio or body.size or "16:9"
+    raw_ratio = (body.aspect_ratio or "").strip() or (body.size or "").strip() or "16:9"
+    ratio, _ = _normalize_aspect_ratio(raw_ratio)
     prompt = _build_media_prompt(
         "video", body.prompt, ratio, duration=body.duration, resolution=body.resolution, extra=body.extra, has_refs=bool(refs)
     )
