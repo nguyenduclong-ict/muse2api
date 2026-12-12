@@ -417,6 +417,7 @@ export function PlaygroundPage() {
   const [imgMode, setImgMode] = useState<"generations" | "edits">("generations");
   const [imgPrompt, setImgPrompt] = useState("");
   const [imgSize, setImgSize] = useState("16:9");
+  const [imgOutputFormat, setImgOutputFormat] = useState<"png" | "jpeg" | "webp">("png");
   const [imgFormat, setImgFormat] = useState<"url" | "b64_json">("url");
   const [imgAsync, setImgAsync] = useState(false);
   const [imgRefUrl, setImgRefUrl] = useState("");
@@ -432,12 +433,13 @@ export function PlaygroundPage() {
       model: "muse-image",
       prompt: imgPrompt || "Neon cybernetic shiba inu",
       size: imgSize,
+      output_format: imgOutputFormat,
       response_format: imgFormat,
       async: imgAsync,
     };
     if (imgRefUrl) payload.image = imgRefUrl;
     return `curl -X POST "${ep}" \\\n  -H "Authorization: Bearer ${rawKey}" \\\n  -H "Content-Type: application/json" \\\n  -d '${JSON.stringify(payload, null, 2)}'`;
-  }, [baseUrl, imgMode, imgPrompt, imgSize, imgFormat, imgAsync, imgRefUrl, rawKey]);
+  }, [baseUrl, imgMode, imgPrompt, imgSize, imgOutputFormat, imgFormat, imgAsync, imgRefUrl, rawKey]);
 
   const handleGenerateImage = async () => {
     if (!imgPrompt.trim() || !rawKey || imgLoading) return;
@@ -453,6 +455,7 @@ export function PlaygroundPage() {
         model: "muse-image",
         prompt: imgPrompt.trim(),
         size: imgSize,
+        output_format: imgOutputFormat,
         response_format: imgFormat,
         async: imgAsync,
       };
@@ -1176,6 +1179,21 @@ export function PlaygroundPage() {
                     <option value="1:1">1:1 (Square)</option>
                     <option value="4:3">4:3 (Classic)</option>
                     <option value="3:4">3:4 (Portrait)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-zinc-300">
+                    Output Image Format
+                  </label>
+                  <select
+                    value={imgOutputFormat}
+                    onChange={(e) => setImgOutputFormat(e.target.value as "png" | "jpeg" | "webp")}
+                    className="h-9 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-100 focus:border-blue-500 focus:outline-none"
+                  >
+                    <option value="png">PNG</option>
+                    <option value="jpeg">JPEG</option>
+                    <option value="webp">WebP</option>
                   </select>
                 </div>
 

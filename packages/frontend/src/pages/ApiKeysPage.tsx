@@ -70,6 +70,7 @@ Body:
   "model": "muse-image",
   "prompt": "A neon shiba inu",
   "size": "16:9",
+  "output_format": "png", // "png" (default), "jpeg", or "webp"
   "response_format": "url", // or "b64_json"
   "async": false
 }
@@ -86,9 +87,9 @@ Body:
 1) multipart/form-data:
    - prompt: "Make the sky purple"
    - image (or image[] / file / video / audio): <file>
-   - size / aspect_ratio, response_format, async
+   - size / aspect_ratio, output_format ("png" by default; "jpeg" or "webp"), response_format, async
 2) application/json:
-   { "prompt": "...", "image": "https://... or data:image/png;base64,..." }`,
+   { "prompt": "...", "image": "https://... or data:image/png;base64,...", "output_format": "webp" }`,
     outputDoc: `{ "created": 1794857439, "data": [{ "url": "http://.../v1/media/ima_xxx.webp", "size": "16:9", "kind": "image", "bytes": 98412 }] }`,
   },
   {

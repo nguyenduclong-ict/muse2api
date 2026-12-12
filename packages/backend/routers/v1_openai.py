@@ -106,6 +106,10 @@ class ImageGenReq(BaseModel):
     n: int = 1
     size: str | None = None
     aspect_ratio: str | None = None
+    output_format: str = Field(
+        "png",
+        json_schema_extra={"enum": ["png", "jpeg", "webp"]},
+    )
     response_format: str = "url"
     timeout: int | None = None
     extra: str | None = None
@@ -285,8 +289,24 @@ def _normalize_aspect_ratio(raw: str | None, default: str = "16:9") -> tuple[str
     return val, None
 
 
+def _normalize_image_output_format(output_format: str | None) -> str:
+    normalized = (output_format or "").strip().lower()
+    if normalized not in {"png", "jpeg", "webp"}:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": {
+                    "message": "Unsupported output_format. Supported formats are 'png', 'jpeg', and 'webp'.",
+                    "type": "invalid_request_error",
+                }
+            },
+        )
+    return normalized
+
+
 def _build_media_prompt(kind: str, prompt: str, ratio: str | None, duration: int | None = None,
-                        resolution: str | None = None, extra: str | None = None, has_refs: bool = False) -> str:
+                        resolution: str | None = None, extra: str | None = None, has_refs: bool = False,
+                        output_format: str = "png") -> str:
     specs = []
     if duration:
         specs.append(f"{duration}s")
@@ -307,14 +327,27 @@ def _build_media_prompt(kind: str, prompt: str, ratio: str | None, duration: int
     full = f"{action}: {prompt}"
     if extra:
         full = f"{full}\n{extra}"
+    requirements: list[str] = []
     if canonical_ratio:
         orient_hint = f" ({orientation})" if orientation else ""
-        full = (
-            f"{full}\n\n"
-            f"[Strict Output Format Requirement: Generate the {kind} strictly with aspect ratio "
-            f"{canonical_ratio}{orient_hint}. This aspect ratio overrides any conflicting framing, "
-            f"aspect ratio, or orientation mentioned in the prompt text or reference media.]"
+        requirements.append(
+            f"Generate the {kind} strictly with aspect ratio {canonical_ratio}{orient_hint}. "
+            f"This aspect ratio overrides any conflicting framing, aspect ratio, or orientation "
+            f"mentioned in the prompt text or reference media."
         )
+    if kind == "image":
+        format_details = {
+            "png": ("PNG", ".png", "JPEG or WebP"),
+            "jpeg": ("JPEG", ".jpg", "PNG or WebP"),
+            "webp": ("WebP", ".webp", "PNG or JPEG"),
+        }
+        format_name, extension, other_formats = format_details[output_format]
+        requirements.append(
+            f"Output the generated image strictly in {format_name} ({extension}) file format "
+            f"(do not output {other_formats})."
+        )
+    if requirements:
+        full = f"{full}\n\n[Strict Output Format Requirement: {' '.join(requirements)}]"
     return full
 
 
@@ -519,6 +552,7 @@ def images_generations(body: ImageGenReq, request: Request):
     db = request.app.state.db
     pool = request.app.state.wss_pool
     cfg = request.app.state.cfg
+    output_format = _normalize_image_output_format(body.output_format)
     refs = _load_refs_or_400(_collect_ref_items(body), cfg)
     timeout = float(body.timeout or 300)
     if body.async_:
@@ -527,9 +561,12 @@ def images_generations(body: ImageGenReq, request: Request):
         _wait_capability_or_503(pool, "image", timeout=timeout)
     raw_ratio = (body.aspect_ratio or "").strip() or (body.size or "").strip() or "16:9"
     ratio, _ = _normalize_aspect_ratio(raw_ratio)
-    prompt = _build_media_prompt("image", body.prompt, ratio, extra=body.extra, has_refs=bool(refs))
+    prompt = _build_media_prompt(
+        "image", body.prompt, ratio, extra=body.extra, has_refs=bool(refs), output_format=output_format
+    )
     task_id = f"img_{secrets.token_hex(6)}"
     input_payload = body.model_dump(by_alias=True, exclude_none=True)
+    input_payload["output_format"] = output_format
 
     if body.async_:
         db.create_task(task_id, "image", status="queued", model=body.model, prompt_preview=body.prompt, input_request=input_payload)
@@ -587,6 +624,7 @@ async def images_edits(request: Request):
     raw_ratio = "16:9"
     ratio = "16:9"
     extra = None
+    output_format = "png"
     response_format = "url"
     async_flag = False
     timeout = 300.0
@@ -608,6 +646,7 @@ async def images_edits(request: Request):
         )
         ratio, _ = _normalize_aspect_ratio(raw_ratio)
         extra = str(form.get("extra")) if form.get("extra") else None
+        output_format = _normalize_image_output_format(form.get("output_format") or "png")
         response_format = str(form.get("response_format") or "url")
         async_flag = str(form.get("async") or "").lower() in ("1", "true")
         if form.get("timeout"):
@@ -647,6 +686,7 @@ async def images_edits(request: Request):
         )
         ratio, _ = _normalize_aspect_ratio(raw_ratio)
         extra = body.get("extra")
+        output_format = _normalize_image_output_format(body.get("output_format", "png"))
         response_format = str(body.get("response_format") or "url")
         async_flag = bool(body.get("async", False))
         if body.get("timeout"):
@@ -664,7 +704,9 @@ async def images_edits(request: Request):
     else:
         await run_in_threadpool(_wait_capability_or_503, pool, "image", timeout)
 
-    full_prompt = _build_media_prompt("image", prompt, ratio, extra=extra, has_refs=True)
+    full_prompt = _build_media_prompt(
+        "image", prompt, ratio, extra=extra, has_refs=True, output_format=output_format
+    )
     task_id = f"img_{secrets.token_hex(6)}"
     input_payload = (
         json_body
@@ -674,6 +716,7 @@ async def images_edits(request: Request):
             "model": model,
             "aspect_ratio": raw_ratio,
             "extra": extra,
+            "output_format": output_format,
             "response_format": response_format,
             "async": async_flag,
             "timeout": timeout,
@@ -744,12 +787,17 @@ def create_image_task(
             if existing:
                 return {"id": existing["id"], "status": existing["status"]}
 
+    output_format = _normalize_image_output_format(body.output_format)
     refs = _load_refs_or_400(_collect_ref_items(body), cfg)
     _ensure_async_capability_or_503(pool, "image")
     raw_ratio = (body.aspect_ratio or "").strip() or (body.size or "").strip() or "16:9"
     ratio, _ = _normalize_aspect_ratio(raw_ratio)
-    prompt = _build_media_prompt("image", body.prompt, ratio, extra=body.extra, has_refs=bool(refs))
+    prompt = _build_media_prompt(
+        "image", body.prompt, ratio, extra=body.extra, has_refs=bool(refs), output_format=output_format
+    )
     timeout = float(body.timeout or 300)
+    input_payload = body.model_dump(by_alias=True, exclude_none=True)
+    input_payload["output_format"] = output_format
 
     task_id = f"img_{secrets.token_hex(6)}"
     db.create_task(
@@ -758,7 +806,7 @@ def create_image_task(
         status="queued",
         model=body.model,
         prompt_preview=body.prompt,
-        input_request=body.model_dump(by_alias=True, exclude_none=True),
+        input_request=input_payload,
     )
     if idempotency_key:
         with _IDEMPOTENCY_LOCK:
