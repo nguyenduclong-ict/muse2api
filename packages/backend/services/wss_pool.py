@@ -165,6 +165,59 @@ class WSSPool:
                 else:
                     self._in_flight[account_id] = cur - 1
 
+    @contextmanager
+    def _acquire_next_candidate(
+        self,
+        candidates: list[dict[str, Any]],
+        tried: set[str],
+    ) -> Iterator[dict[str, Any] | None]:
+        """Atomically pick the least-loaded untried candidate and track its in-flight slot."""
+        chosen: dict[str, Any] | None = None
+        with self._lock:
+            remaining = [a for a in candidates if a["id"] not in tried]
+            if remaining:
+                avail = [a for a in remaining if a["id"] not in self._resetting_accounts]
+                if not avail:
+                    first = remaining[0]
+                    tried.add(first["id"])
+                    raise AccountResettingError(f"Account {first['id']} is currently resetting")
+                avail.sort(
+                    key=lambda a: (
+                        0 if a["status"] == "healthy" else 1,
+                        self._in_flight.get(a["id"], 0),
+                        a.get("last_used_at") or 0.0,
+                    )
+                )
+                chosen = avail[0]
+                tried.add(chosen["id"])
+                self._in_flight[chosen["id"]] = self._in_flight.get(chosen["id"], 0) + 1
+        if chosen is None:
+            yield None
+            return
+        try:
+            yield chosen
+        finally:
+            with self._reset_cond:
+                cur = self._in_flight.get(chosen["id"], 0)
+                if cur <= 1:
+                    self._in_flight.pop(chosen["id"], None)
+                    self._reset_cond.notify_all()
+                else:
+                    self._in_flight[chosen["id"]] = cur - 1
+
+    def _handle_account_failure(self, account_id: str, exc: Exception) -> None:
+        """Close tunnel & cooldown account unless sibling streams are still active on TimeoutError."""
+        if isinstance(exc, TimeoutError) and self.in_flight_count(account_id) > 0:
+            logger.warning(
+                "Stream timeout on account %s while %d sibling request(s) remain active; keeping tunnel open",
+                account_id,
+                self.in_flight_count(account_id),
+            )
+            return
+        self.close_account(account_id)
+        if not self._is_resetting(account_id):
+            self.db.update_account(account_id, status="cooldown", last_error=str(exc))
+
     def healthy_available_count(self, capability: str | None = None) -> int:
         cap = capability.strip().lower() if capability else None
         with self._lock:
@@ -298,8 +351,10 @@ class WSSPool:
         self,
         capability: str | None,
         resetting: set[str],
+        in_flight: dict[str, int] | None = None,
     ) -> list[dict[str, Any]]:
         cap = capability.strip().lower() if capability else None
+        flight_map = in_flight or {}
         accs = [
             a for a in self.db.list_accounts()
             if a["enabled"]
@@ -308,14 +363,21 @@ class WSSPool:
             and not is_quota_exhausted(a.get("quota_json"))
             and (not cap or cap in parse_supported_models(a.get("supported_models_json")))
         ]
-        # Prefer healthy first, then LRU last_used_at
-        accs.sort(key=lambda a: (0 if a["status"] == "healthy" else 1, a.get("last_used_at") or 0.0))
+        # Prefer healthy first, then fewest in-flight requests, then LRU last_used_at
+        accs.sort(
+            key=lambda a: (
+                0 if a["status"] == "healthy" else 1,
+                flight_map.get(a["id"], 0),
+                a.get("last_used_at") or 0.0,
+            )
+        )
         return accs
 
     def _candidate_accounts(self, capability: str | None = None) -> list[dict[str, Any]]:
         with self._lock:
             resetting = set(self._resetting_accounts)
-        return self._candidate_accounts_with_resetting(capability, resetting)
+            in_flight = dict(self._in_flight)
+        return self._candidate_accounts_with_resetting(capability, resetting, in_flight)
 
     def _has_resetting_account_with_resetting(
         self,
@@ -394,7 +456,8 @@ class WSSPool:
             try:
                 while True:
                     resetting = set(self._resetting_accounts)
-                    candidates = self._candidate_accounts_with_resetting(capability, resetting)
+                    in_flight = dict(self._in_flight)
+                    candidates = self._candidate_accounts_with_resetting(capability, resetting, in_flight)
                     if candidates:
                         return candidates
                     if self._stop.is_set() or not self._has_resetting_account_with_resetting(capability, resetting):
@@ -503,10 +566,14 @@ class WSSPool:
         last_err: Exception | None = None
         while True:
             saw_resetting = False
-            for acc in candidates:
-                aid = acc["id"]
+            tried: set[str] = set()
+            while True:
+                aid = ""
                 try:
-                    with self._track_in_flight(aid):
+                    with self._acquire_next_candidate(candidates, tried) as acc:
+                        if acc is None:
+                            break
+                        aid = acc["id"]
                         client = self.get_client(aid)
                         self.db.update_account(aid, last_used_at=time.time(), status="healthy", last_error="")
                         self.db.increment_requests_since_reset(aid)
@@ -537,7 +604,7 @@ class WSSPool:
                                     return aid, session_id, self._extract_latest_assistant_text(client, session_id)
                         return aid, session_id, self._extract_latest_assistant_text(client, session_id)
                 except AccountResettingError as exc:
-                    logger.info("execute_chat skipped resetting account %s: %s", aid, exc)
+                    logger.info("execute_chat skipped resetting account %s: %s", aid or "unknown", exc)
                     saw_resetting = True
                     last_err = exc
                 except MuseAuthError as exc:
@@ -548,9 +615,7 @@ class WSSPool:
                     last_err = exc
                 except Exception as exc:
                     logger.exception("execute_chat failed on account %s", aid)
-                    self.close_account(aid)
-                    if not self._is_resetting(aid):
-                        self.db.update_account(aid, status="cooldown", last_error=str(exc))
+                    self._handle_account_failure(aid, exc)
                     last_err = exc
 
             if saw_resetting and self.has_resetting_account("chat"):
@@ -575,10 +640,14 @@ class WSSPool:
         while True:
             saw_resetting = False
             sent_len = 0
-            for acc in candidates:
-                aid = acc["id"]
+            tried: set[str] = set()
+            while True:
+                aid = ""
                 try:
-                    with self._track_in_flight(aid):
+                    with self._acquire_next_candidate(candidates, tried) as acc:
+                        if acc is None:
+                            break
+                        aid = acc["id"]
                         client = self.get_client(aid)
                         self.db.update_account(aid, last_used_at=time.time(), status="healthy", last_error="")
                         self.db.increment_requests_since_reset(aid)
@@ -619,7 +688,7 @@ class WSSPool:
                         yield "done", session_id
                         return
                 except AccountResettingError as exc:
-                    logger.info("stream_chat_events skipped resetting account %s: %s", aid, exc)
+                    logger.info("stream_chat_events skipped resetting account %s: %s", aid or "unknown", exc)
                     saw_resetting = True
                     last_err = exc
                 except MuseAuthError as exc:
@@ -630,9 +699,7 @@ class WSSPool:
                     last_err = exc
                 except Exception as exc:
                     logger.exception("stream_chat_events failed on account %s", aid)
-                    self.close_account(aid)
-                    if not self._is_resetting(aid):
-                        self.db.update_account(aid, status="cooldown", last_error=str(exc))
+                    self._handle_account_failure(aid, exc)
                     last_err = exc
 
             if saw_resetting and sent_len == 0 and self.has_resetting_account("chat"):
@@ -666,14 +733,18 @@ class WSSPool:
         last_err: Exception | None = None
         while True:
             saw_resetting = False
-            for acc in candidates:
+            tried: set[str] = set()
+            while True:
                 remaining = total_deadline - time.time()
                 if remaining <= 5.0:
                     last_err = last_err or TimeoutError(f"Media generation timed out after {int(timeout)}s")
                     break
-                aid = acc["id"]
+                aid = ""
                 try:
-                    with self._track_in_flight(aid):
+                    with self._acquire_next_candidate(candidates, tried) as acc:
+                        if acc is None:
+                            break
+                        aid = acc["id"]
                         client = self.get_client(aid)
                         self.db.update_account(aid, last_used_at=time.time(), status="healthy", last_error="")
                         self.db.increment_requests_since_reset(aid)
@@ -725,7 +796,7 @@ class WSSPool:
                             expected_output_filename=expected_output_filename,
                         )
                 except AccountResettingError as exc:
-                    logger.info("generate_media skipped resetting account %s (kind=%s): %s", aid, expect_kind, exc)
+                    logger.info("generate_media skipped resetting account %s (kind=%s): %s", aid or "unknown", expect_kind, exc)
                     saw_resetting = True
                     last_err = exc
                 except MuseAuthError as exc:
@@ -736,9 +807,7 @@ class WSSPool:
                     last_err = exc
                 except Exception as exc:
                     logger.exception("generate_media failed (acc=%s, kind=%s)", aid, expect_kind)
-                    self.close_account(aid)
-                    if not self._is_resetting(aid):
-                        self.db.update_account(aid, status="cooldown", last_error=str(exc))
+                    self._handle_account_failure(aid, exc)
                     last_err = exc
 
             if saw_resetting and (total_deadline - time.time()) > 5.0 and self.has_resetting_account(capability):

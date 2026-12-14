@@ -1061,7 +1061,8 @@ class MuseWSSClient:
                 self._connect_once(timeout=timeout)
                 return
             except MuseWSSError as exc:
-                if attempt < 2 and "fail_ip_registry_not_found" in str(exc) and self.vm_name:
+                msg = str(exc)
+                if attempt < 2 and "fail_ip_registry_not_found" in msg and self.vm_name:
                     try:
                         wake_vm_http(
                             self.cookies,
@@ -1073,6 +1074,17 @@ class MuseWSSClient:
                     except Exception:
                         pass
                     time.sleep(3.5)
+                    continue
+                if attempt == 0 and any(
+                    marker in msg
+                    for marker in (
+                        "fail_ip_registry_lookup_error",
+                        "WSS handshake HTTP 502",
+                        "WSS handshake HTTP 503",
+                        "WSS handshake HTTP 504",
+                    )
+                ):
+                    time.sleep(1.5)
                     continue
                 raise
 
@@ -1090,7 +1102,7 @@ class MuseWSSClient:
                 "auth_token": auth_token,
                 "notary_token": notary_token,
                 "app_id": "hatch-web",
-                "app_version": "1",
+                "app_version": "2",
                 "request_id": str(uuid.uuid4()),
             }
         )
@@ -1108,9 +1120,9 @@ class MuseWSSClient:
             res_status = headers.get("x-hatch-resolution-status") or headers.get("X-Hatch-Resolution-Status") or ""
             status_code = getattr(exc, "status_code", 0)
             if status_code == 401:
-                raise MuseAuthError("WSS handshake HTTP 401 (unauthorized)") from exc
+                raise MuseAuthError("WSS handshake HTTP 401 (unauthorized)") from None
             detail = f" ({res_status})" if res_status else ""
-            raise MuseWSSError(f"WSS handshake HTTP {status_code}{detail}") from exc
+            raise MuseWSSError(f"WSS handshake HTTP {status_code}{detail}") from None
         noise = NoiseXX()
         ws.send(noise.write_message_1(pb_bytes(1, os.urandom(32))), opcode=websocket.ABNF.OPCODE_BINARY)
         noise.read_message_2(ws.recv())
@@ -1291,7 +1303,7 @@ class MuseWSSClient:
                         raise TimeoutError(f"Stream {verb} {path} timed out after {int(timeout)}s")
                     raise TimeoutError(f"Stream {verb} {path} idle for {int(idle_timeout)}s with no events")
                 if ev is None:
-                    break
+                    raise MuseWSSError(f"WSS disconnected during {verb} {path}")
                 if ev["kind"] == "response":
                     yield ev["status"], ev["body"]
                     if ev["end_body"]:
