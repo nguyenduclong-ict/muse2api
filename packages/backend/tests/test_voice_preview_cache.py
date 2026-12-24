@@ -94,7 +94,7 @@ class TestVoicePreviewServiceUnit(unittest.TestCase):
         self.assertEqual(get_sample_text_for_group("Other"), DEFAULT_SAMPLE_TEXT)
 
     def test_cache_hit_and_miss(self):
-        voice_info = resolve_voice("avocado_v2:vdc_NOID25")
+        voice_info = resolve_voice("avocado_v2:isabella")
         self.assertIsNotNone(voice_info)
         self.assertFalse(self.svc.is_cached(voice_info["id"]))
 
@@ -115,7 +115,7 @@ class TestVoicePreviewServiceUnit(unittest.TestCase):
         # Cache miss: calls pool
         res = self.svc.get_or_generate_preview(voice_info, refresh=False)
         self.assertFalse(res["cached"])
-        self.assertEqual(res["filename"], "avocado_v2__vdc_NOID25.mp3")
+        self.assertEqual(res["filename"], "avocado_v2__isabella.mp3")
         self.assertTrue(self.svc.is_cached(voice_info["id"]))
         self.pool.generate_media.assert_called_once()
 
@@ -187,20 +187,20 @@ class TestVoicePreviewEndpoints(unittest.IsolatedAsyncioTestCase):
 
     async def test_get_voices_includes_preview_metadata(self):
         # Seed 1 cached preview
-        p = self.voice_preview.get_preview_path("avocado_v2:vdc_NOID25")
+        p = self.voice_preview.get_preview_path("avocado_v2:isabella")
         with open(p, "wb") as f:
             f.write(b"AUDIO_DATA")
 
-        status, _, body = await call_asgi(app, "GET", "/v1/audio/voices", headers=self.auth_headers, query_string=b"q=marshmallow")
+        status, _, body = await call_asgi(app, "GET", "/v1/audio/voices", headers=self.auth_headers, query_string=b"q=ribbon")
         self.assertEqual(status, 200)
         data = json.loads(body.decode("utf-8"))
         self.assertGreater(data["total"], 0)
-        target = next(v for v in data["data"] if v["id"] == "avocado_v2:vdc_NOID25")
+        target = next(v for v in data["data"] if v["id"] == "avocado_v2:isabella")
         self.assertEqual(target["language_group"], "English")
         self.assertEqual(target["tts_lang"], "en")
         self.assertTrue(target["cached"])
         self.assertIn("long_description", target)
-        self.assertIn("/v1/audio/voices/avocado_v2:vdc_NOID25/preview", target["preview_url"])
+        self.assertIn("/v1/audio/voices/avocado_v2:isabella/preview", target["preview_url"])
 
     async def test_preview_cache_miss_hit_and_refresh(self):
         dummy_mp3 = os.path.join(self.cfg.media_dir, "aud_preview_gen.mp3")
@@ -222,7 +222,7 @@ class TestVoicePreviewEndpoints(unittest.IsolatedAsyncioTestCase):
 
         with patch("services.audio_format.find_ffmpeg", return_value=None):
             status, hdrs, body = await call_asgi(
-                app, "GET", "/v1/audio/voices/avocado_v2:vdc_NOID25/preview", headers=self.auth_headers
+                app, "GET", "/v1/audio/voices/avocado_v2:isabella/preview", headers=self.auth_headers
             )
         self.assertEqual(status, 200)
         self.assertEqual(hdrs.get("content-type"), "audio/mpeg")
@@ -235,7 +235,7 @@ class TestVoicePreviewEndpoints(unittest.IsolatedAsyncioTestCase):
 
         # 2. Second call: HIT -> binary audio/mpeg, no new task
         status, hdrs, body = await call_asgi(
-            app, "GET", "/v1/audio/voices/avocado_v2:vdc_NOID25/preview", headers=self.auth_headers
+            app, "GET", "/v1/audio/voices/avocado_v2:isabella/preview", headers=self.auth_headers
         )
         self.assertEqual(status, 200)
         self.assertEqual(hdrs.get("x-voice-preview-cache"), "HIT")
@@ -244,15 +244,15 @@ class TestVoicePreviewEndpoints(unittest.IsolatedAsyncioTestCase):
 
         # 3. Third call with response_format=url
         status, hdrs, body = await call_asgi(
-            app, "GET", "/v1/audio/voices/avocado_v2:vdc_NOID25/preview", headers=self.auth_headers, query_string=b"response_format=url"
+            app, "GET", "/v1/audio/voices/avocado_v2:isabella/preview", headers=self.auth_headers, query_string=b"response_format=url"
         )
         self.assertEqual(status, 200)
         payload = json.loads(body.decode("utf-8"))
         self.assertTrue(payload["cached"])
-        self.assertIn("/v1/voice-previews/avocado_v2__vdc_NOID25.mp3", payload["url"])
+        self.assertIn("/v1/voice-previews/avocado_v2__isabella.mp3", payload["url"])
 
         # Fetch served preview
-        status, hdrs, p_body = await call_asgi(app, "GET", "/v1/voice-previews/avocado_v2__vdc_NOID25.mp3")
+        status, hdrs, p_body = await call_asgi(app, "GET", "/v1/voice-previews/avocado_v2__isabella.mp3")
         self.assertEqual(status, 200)
         self.assertEqual(p_body, b"ID3\x03\x00MP3_BINARY_STREAM_CONTENT")
 
@@ -262,7 +262,7 @@ class TestVoicePreviewEndpoints(unittest.IsolatedAsyncioTestCase):
 
         with patch("services.audio_format.find_ffmpeg", return_value=None):
             status, hdrs, body = await call_asgi(
-                app, "GET", "/v1/audio/voices/avocado_v2:vdc_NOID25/preview", headers=self.auth_headers, query_string=b"refresh=true"
+                app, "GET", "/v1/audio/voices/avocado_v2:isabella/preview", headers=self.auth_headers, query_string=b"refresh=true"
             )
         self.assertEqual(status, 200)
         self.assertEqual(hdrs.get("x-voice-preview-cache"), "MISS")
@@ -303,7 +303,7 @@ class TestVoicePreviewEndpoints(unittest.IsolatedAsyncioTestCase):
 
     async def test_duplicate_voice_id_preview_by_language(self):
         """Duplicate voice IDs across languages must resolve & cache independently per language."""
-        dup_id = "avocado_v2:Twenty"
+        dup_id = "avocado_v2:miles"
         v_ja = resolve_voice(dup_id, language="Japanese")
         v_vi = resolve_voice(dup_id, language="Vietnamese")
         self.assertIsNotNone(v_ja)
@@ -341,7 +341,7 @@ class TestVoicePreviewEndpoints(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data_ja["language_group"], "Japanese")
         self.assertEqual(data_ja["sample_text"], SAMPLE_TEXTS["Japanese"])
         self.assertFalse(data_ja["cached"])
-        self.assertIn("avocado_v2__Twenty__Japanese.mp3", data_ja["url"])
+        self.assertIn("avocado_v2__miles__Japanese.mp3", data_ja["url"])
 
         # Request Vietnamese preview for the same ID: must NOT hit Japanese cache
         with patch("services.audio_format.find_ffmpeg", return_value=None):
@@ -357,7 +357,7 @@ class TestVoicePreviewEndpoints(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data_vi["language_group"], "Vietnamese")
         self.assertEqual(data_vi["sample_text"], SAMPLE_TEXTS["Vietnamese"])
         self.assertFalse(data_vi["cached"])
-        self.assertIn("avocado_v2__Twenty__Vietnamese.mp3", data_vi["url"])
+        self.assertIn("avocado_v2__miles__Vietnamese.mp3", data_vi["url"])
 
         # Verify audio bytes are isolated per language
         status, _, ja_bytes = await call_asgi(
@@ -401,7 +401,7 @@ class TestVoicePreviewEndpoints(unittest.IsolatedAsyncioTestCase):
 
         with patch("services.voice_preview.process_speech_audio", side_effect=fake_process) as mock_proc:
             status, hdrs, body = await call_asgi(
-                app, "GET", "/v1/audio/voices/avocado_v2:vdc_NOID25/preview", headers=self.auth_headers
+                app, "GET", "/v1/audio/voices/avocado_v2:isabella/preview", headers=self.auth_headers
             )
 
         self.assertEqual(status, 200)

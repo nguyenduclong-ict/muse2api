@@ -504,7 +504,7 @@ class TestCapabilityRoutingAndFailFast503(unittest.TestCase):
                 "POST",
                 "/v1/audio/speech",
                 headers=self._v1_headers(),
-                body=json.dumps({"input": "Hello world", "voice": "Timid Marshmallow"}).encode(),
+                body=json.dumps({"input": "Hello world", "voice": "Soothing Ribbon"}).encode(),
             )
             self.assertEqual(st, 503)
             self.assertIn("speech", raw.decode())

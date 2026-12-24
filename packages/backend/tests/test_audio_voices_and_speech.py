@@ -30,6 +30,7 @@ from services.audio_format import (
 )
 from services.voice_preview import preprocess_speech_text, sanitize_output_filename
 from services.voices import (
+    DEFAULT_VOICE_ID,
     get_voice_language_group,
     is_voice_allowed,
     list_available_voice_languages,
@@ -98,12 +99,13 @@ class TestVoiceCatalog(unittest.TestCase):
 
     def test_total_voices_and_exclusions(self):
         voices = list_voices()
-        self.assertEqual(len(voices), 120)
+        self.assertEqual(len(voices), 43)
 
-        # No voices hidden; p1a1_short is included under German (tts_lang='de')
+        # Voices no longer in the Muse TTS catalog are removed
         all_ids = {v["id"] for v in voices}
-        self.assertIn("avocado_v2:p1a1_short", all_ids)
-        self.assertIn("avocado_v2:vdc_NOID25", all_ids)
+        self.assertNotIn("avocado_v2:p1a1_short", all_ids)
+        self.assertNotIn("avocado_v2:vdc_NOID25", all_ids)
+        self.assertIn(DEFAULT_VOICE_ID, all_ids)
 
         # Check no internal metrics leaked and long_description is always present
         for v in voices:
@@ -132,27 +134,27 @@ class TestVoiceCatalog(unittest.TestCase):
         self.assertGreater(len(british), 0)
 
         # Query filter on name / description / long_description
-        marshmallow_search = list_voices(q="marshmallow")
-        self.assertGreater(len(marshmallow_search), 0)
+        ribbon_search = list_voices(q="ribbon")
+        self.assertGreater(len(ribbon_search), 0)
         self.assertTrue(
-            any(v["name"] == "Timid Marshmallow" for v in marshmallow_search)
+            any(v["name"] == "Soothing Ribbon" for v in ribbon_search)
         )
 
-        long_desc_search = list_voices(q="cautious")
+        long_desc_search = list_voices(q="reassuring")
         self.assertGreater(len(long_desc_search), 0)
 
     def test_resolve_voice(self):
         # Exact id
-        v1 = resolve_voice("avocado_v2:vdc_NOID25")
+        v1 = resolve_voice("avocado_v2:isabella")
         self.assertIsNotNone(v1)
-        self.assertEqual(v1["id"], "avocado_v2:vdc_NOID25")
-        self.assertEqual(v1["name"], "Timid Marshmallow")
+        self.assertEqual(v1["id"], "avocado_v2:isabella")
+        self.assertEqual(v1["name"], "Soothing Ribbon")
         self.assertTrue(bool(v1.get("long_description")))
 
         # Name case-insensitive
-        v2 = resolve_voice("timid marshmallow")
+        v2 = resolve_voice("soothing ribbon")
         self.assertIsNotNone(v2)
-        self.assertEqual(v2["id"], "avocado_v2:vdc_NOID25")
+        self.assertEqual(v2["id"], "avocado_v2:isabella")
 
         # OpenAI aliases
         self.assertEqual(resolve_voice("fable")["id"], "avocado_v2:isabella")
@@ -163,7 +165,7 @@ class TestVoiceCatalog(unittest.TestCase):
         # Default voice
         v_def = resolve_voice(None)
         self.assertIsNotNone(v_def)
-        self.assertEqual(v_def["id"], "avocado_v2:vdc_NOID25")
+        self.assertEqual(v_def["id"], "avocado_v2:isabella")
         self.assertTrue(bool(v_def.get("long_description")))
 
         # Invalid voice returns None
@@ -171,19 +173,23 @@ class TestVoiceCatalog(unittest.TestCase):
 
     def test_language_groups_distribution(self):
         available = list_available_voice_languages()
-        self.assertEqual(len(available), 6)
+        self.assertEqual(len(available), 3)
         total_count = sum(x["count"] for x in available)
-        self.assertEqual(total_count, 120)
+        self.assertEqual(total_count, 43)
         self.assertEqual(total_count, len(list_voices()))
 
         counts_map = {x["name"]: x["count"] for x in available}
-        for lang_name in ("English", "Vietnamese", "Japanese", "Korean", "Chinese", "German"):
-            self.assertEqual(counts_map[lang_name], 20)
+        self.assertEqual(
+            counts_map,
+            {
+                "English": 11,
+                "Vietnamese": 16,
+                "Japanese": 16,
+            },
+        )
 
-        # avocado_v2:p1a1_short should NOT be hidden anymore and belongs to German (tts_lang='de')
-        hidden_check = resolve_voice("avocado_v2:p1a1_short")
-        self.assertIsNotNone(hidden_check)
-        self.assertEqual(hidden_check["tts_lang"], "de")
+        # avocado_v2:p1a1_short is no longer in the Muse TTS catalog
+        self.assertIsNone(resolve_voice("avocado_v2:p1a1_short"))
 
     def test_normalize_voice_languages(self):
         # Legacy "English" / "English (US)" should normalize to canonical "English", codes like "ja" to "Japanese"
@@ -196,7 +202,7 @@ class TestVoiceCatalog(unittest.TestCase):
         self.assertEqual(normalize_voice_languages([]), [])
 
     def test_is_voice_allowed_and_filter(self):
-        us_voice = resolve_voice("avocado_v2:vdc_NOID25")  # English (tts_lang='en')
+        us_voice = resolve_voice("avocado_v2:isabella")  # English (tts_lang='en')
         sprinkler = resolve_voice("Sprightly Sprinkler")  # Vietnamese (tts_lang='vi')
 
         self.assertTrue(is_voice_allowed(us_voice, None))
@@ -209,7 +215,7 @@ class TestVoiceCatalog(unittest.TestCase):
 
         # list_voices with allowed_languages
         allowed = list_voices(allowed_languages=["Vietnamese", "Japanese"])
-        self.assertEqual(len(allowed), 40)
+        self.assertEqual(len(allowed), 32)
         self.assertTrue(
             all(
                 get_voice_language_group(v) in {"Vietnamese", "Japanese"}
@@ -221,15 +227,15 @@ class TestVoiceCatalog(unittest.TestCase):
         vn_only = list_voices(
             language="Vietnamese", allowed_languages=["English", "Vietnamese"]
         )
-        self.assertEqual(len(vn_only), 20)
-        self.assertEqual(len(list_voices(language="vi")), 20)
+        self.assertEqual(len(vn_only), 16)
+        self.assertEqual(len(list_voices(language="vi")), 16)
 
-        # Query by "English" / "en" returns only 20 English voices (not all 120 with language='eng')
+        # Query by "English" / "en" returns only 11 English voices (not all 43 with language='eng')
         en_only = list_voices(
             language="English", allowed_languages=["English", "Vietnamese"]
         )
-        self.assertEqual(len(en_only), 20)
-        self.assertEqual(len(list_voices(language="en")), 20)
+        self.assertEqual(len(en_only), 11)
+        self.assertEqual(len(list_voices(language="en")), 11)
 
 
 def _make_pcm_wav_bytes(
@@ -422,7 +428,7 @@ class TestSpeechPromptBuilder(unittest.TestCase):
         # End-to-end inside _build_speech_prompt
         prompt = _build_speech_prompt(
             sample,
-            "avocado_v2:vdc_NOID25",
+            "avocado_v2:isabella",
             "JP Voice",
             language="ja",
             output_filename="tts-ja.mp3",
@@ -712,7 +718,7 @@ class TestAudioEndpoints(unittest.IsolatedAsyncioTestCase):
             "GET",
             "/v1/audio/voices",
             headers=self.auth_headers,
-            query_string=b"gender=F&q=marshmallow",
+            query_string=b"gender=F&q=ribbon",
         )
         self.assertEqual(status, 200)
         filtered = json.loads(body.decode("utf-8"))
@@ -731,8 +737,8 @@ class TestAudioEndpoints(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 200)
         data = json.loads(body.decode("utf-8"))
         self.assertIn("available_voice_languages", data)
-        self.assertEqual(len(data["available_voice_languages"]), 6)
-        self.assertTrue(all(item["count"] == 20 for item in data["available_voice_languages"]))
+        self.assertEqual(len(data["available_voice_languages"]), 3)
+        self.assertEqual(sum(item["count"] for item in data["available_voice_languages"]), 43)
         self.assertIn("voice_languages", data)
 
         # Test legacy "English (US)" / "English (UK)" normalization in GET /admin/settings
@@ -768,7 +774,7 @@ class TestAudioEndpoints(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_voices_filtered_by_settings_languages(self):
-        # Enable 3 groups: English, Vietnamese, Japanese (20 each = 60)
+        # Enable 3 groups: English, Vietnamese, Japanese (11 + 16 + 16 = 43)
         self.db.update_setting(
             "voice_languages",
             {
@@ -782,7 +788,7 @@ class TestAudioEndpoints(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(status, 200)
         data = json.loads(body.decode("utf-8"))
-        self.assertEqual(data["total"], 60)
+        self.assertEqual(data["total"], 43)
 
         # AND filter with query: ?language=English
         status, _, body = await call_asgi(
@@ -794,7 +800,7 @@ class TestAudioEndpoints(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(status, 200)
         eng_data = json.loads(body.decode("utf-8"))
-        self.assertEqual(eng_data["total"], 20)
+        self.assertEqual(eng_data["total"], 11)
 
         # AND filter with query: ?language=ja
         status, _, body = await call_asgi(
@@ -806,7 +812,7 @@ class TestAudioEndpoints(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(status, 200)
         ja_data = json.loads(body.decode("utf-8"))
-        self.assertEqual(ja_data["total"], 20)
+        self.assertEqual(ja_data["total"], 16)
 
         # AND filter with query: ?language=Vietnamese
         status, _, body = await call_asgi(
@@ -818,7 +824,7 @@ class TestAudioEndpoints(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(status, 200)
         vn_data = json.loads(body.decode("utf-8"))
-        self.assertEqual(vn_data["total"], 20)
+        self.assertEqual(vn_data["total"], 16)
 
         # AND filter with disabled language: ?language=Korean -> 0 voices
         status, _, body = await call_asgi(
@@ -898,8 +904,8 @@ class TestAudioEndpoints(unittest.IsolatedAsyncioTestCase):
             },
         )
 
-        # Calling with Timid Marshmallow (English (US)) -> 400
-        req_us = json.dumps({"input": "Hello", "voice": "Timid Marshmallow"}).encode(
+        # Calling with Soothing Ribbon (English) -> 400
+        req_us = json.dumps({"input": "Hello", "voice": "Soothing Ribbon"}).encode(
             "utf-8"
         )
         status, _, body = await call_asgi(
@@ -912,7 +918,7 @@ class TestAudioEndpoints(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 400)
         self.assertIn("not currently enabled in settings", body.decode("utf-8"))
 
-        # Calling with alloy (alias falling back to default English (US) voice) -> 400
+        # Calling with alloy (alias falling back to default English voice) -> 400
         req_alloy = json.dumps({"input": "Hello", "voice": "alloy"}).encode("utf-8")
         status, _, body = await call_asgi(
             app,
@@ -924,7 +930,7 @@ class TestAudioEndpoints(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 400)
         self.assertIn("not currently enabled in settings", body.decode("utf-8"))
 
-        # Omitting voice (system defaults to English (US) voice) -> 400 (NO FALLBACK)
+        # Omitting voice (system defaults to English voice) -> 400 (NO FALLBACK)
         req_empty = json.dumps({"input": "Hello"}).encode("utf-8")
         status, _, body = await call_asgi(
             app,
@@ -945,7 +951,7 @@ class TestAudioEndpoints(unittest.IsolatedAsyncioTestCase):
             },
         )
 
-        # Timid Marshmallow belongs to English (US) -> must be rejected even though English (UK) is enabled
+        # Soothing Ribbon belongs to English (US) -> must be rejected even though English (UK) is enabled
         status, _, body = await call_asgi(
             app,
             "POST",
@@ -956,7 +962,7 @@ class TestAudioEndpoints(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 400)
         self.assertIn("not currently enabled in settings", body.decode("utf-8"))
 
-        # Omitting voice (defaults to English (US) voice) -> must also be rejected
+        # Omitting voice (defaults to English voice) -> must also be rejected
         status, _, body = await call_asgi(
             app,
             "POST",
@@ -1031,7 +1037,7 @@ class TestAudioEndpoints(unittest.IsolatedAsyncioTestCase):
             sent_prompt = call_args.args[0]
             self.assertIn("do not read any skill files first", sent_prompt)
             self.assertIn(
-                f'/opt/hatch/bin/tts speak --voice "avocado_v2:vdc_NOID25"', sent_prompt
+                f'/opt/hatch/bin/tts speak --voice "avocado_v2:isabella"', sent_prompt
             )
             self.assertIn(f"--output ~/workspace/your_files/{expected_out}", sent_prompt)
             self.assertNotIn("normalize to -16 LUFS", sent_prompt)
@@ -1052,7 +1058,7 @@ class TestAudioEndpoints(unittest.IsolatedAsyncioTestCase):
                 {
                     "model": "tts-1",
                     "input": "Testing url format",
-                    "voice": "avocado_v2:vdc_NOID25",
+                    "voice": "avocado_v2:isabella",
                     "response_format": "url",
                 }
             ).encode("utf-8")
@@ -1068,7 +1074,7 @@ class TestAudioEndpoints(unittest.IsolatedAsyncioTestCase):
             self.assertIn("application/json", headers.get("content-type", ""))
             data = json.loads(body.decode("utf-8"))
             self.assertEqual(data["kind"], "audio")
-            self.assertEqual(data["voice"], "avocado_v2:vdc_NOID25")
+            self.assertEqual(data["voice"], "avocado_v2:isabella")
             self.assertIn("/v1/media/aud_test_sample.mp3", data["url"])
             self.assertEqual(data["bytes"], len(fake_audio_bytes))
 

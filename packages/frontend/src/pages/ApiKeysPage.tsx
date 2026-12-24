@@ -119,21 +119,21 @@ Query params (optional):
 - q: search keyword (matches id, name, tags)`,
     outputDoc: `{
   "object": "list",
-  "total": 120,
+  "total": 43,
   "data": [
     {
-      "id": "avocado_v2:vdc_NOID25",
-      "name": "Timid Marshmallow",
+      "id": "avocado_v2:isabella",
+      "name": "Soothing Ribbon",
       "gender": "F",
-      "accent": "American",
+      "accent": "British",
       "language": "en",
       "tts_lang": "en",
       "language_group": "English",
-      "tone": "Innocent",
-      "description": "Feminine, American, Mid-range, Innocent",
-      "long_description": "medium-pitched, innocent, cautious, helpful, throaty, bright, flinty. (F, Middle-aged)",
+      "tone": "Polished",
+      "description": "Feminine, British, Soothing, Polished",
+      "long_description": "Medium pitch, British accent, Soothing reassuring, Round Glowing Throaty Oaky timbre. (F, Old)",
       "cached": false,
-      "preview_url": "http://.../v1/audio/voices/avocado_v2:vdc_NOID25/preview"
+      "preview_url": "http://.../v1/audio/voices/avocado_v2:isabella/preview"
     }
   ]
 }`,
@@ -142,7 +142,7 @@ Query params (optional):
     ep: "GET /v1/audio/voices/{voice_id}/preview",
     mode: "Sample Voice with Disk Cache",
     inputDoc: `Headers: Authorization: Bearer <API_KEY>
-Path param: voice_id (e.g. avocado_v2:MAI_01, Aria, alloy)
+Path param: voice_id (e.g. avocado_v2:isabella, Soothing Ribbon, alloy)
 Query params (optional):
 - response_format: "mp3" (default binary) or "url" / "json"
 - refresh: false (default) or true (re-generate sample from Muse)`,
@@ -151,12 +151,12 @@ Binary audio/mpeg (.mp3 stream with headers X-Voice-Preview-Cache: HIT|MISS)
 
 // response_format="url" or "json":
 {
-  "voice_id": "avocado_v2:MAI_01",
-  "voice_name": "Aria",
+  "voice_id": "avocado_v2:isabella",
+  "voice_name": "Soothing Ribbon",
   "language_group": "English",
   "sample_text": "Hello! This is a quick voice preview so you can hear how I sound.",
   "cached": true,
-  "url": "http://.../v1/voice-previews/avocado_v2__MAI_01.mp3",
+  "url": "http://.../v1/voice-previews/avocado_v2__isabella.mp3",
   "bytes": 245120
 }`,
   },
@@ -168,7 +168,7 @@ Body:
 {
   "model": "muse-tts", // or "tts-1", "tts-1-hd", "gpt-4o-mini-tts"
   "input": "Hello world! [laughs] That is fantastic.",
-  "voice": "avocado_v2:MAI_01", // or 'Aria', 'alloy', 'echo', etc. Default: Aria
+  "voice": "avocado_v2:isabella", // or 'Soothing Ribbon', 'alloy', 'echo', etc. Default: Soothing Ribbon
   "instructions": "Speak warmly and naturally", // optional
   "speed": 1.0, // optional (0.25 - 4.0)
   "response_format": "mp3" // optional: "mp3" (default), "wav" (16-bit PCM), or "url" / "json"
@@ -181,8 +181,8 @@ Headers: X-Muse-Media-Url, X-Audio-Converted ("1" if ffmpeg fallback converted)
 {
   "created": 1795058000,
   "model": "muse-tts",
-  "voice": "avocado_v2:MAI_01",
-  "voice_name": "Aria",
+  "voice": "avocado_v2:isabella",
+  "voice_name": "Soothing Ribbon",
   "url": "http://.../v1/media/aud_xxx.mp3",
   "kind": "audio",
   "bytes": 245120

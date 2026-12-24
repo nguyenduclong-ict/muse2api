@@ -8,7 +8,7 @@ from typing import Any
 
 _VOICES_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "voices.json")
 
-DEFAULT_VOICE_ID = "avocado_v2:MAI_01"
+DEFAULT_VOICE_ID = "avocado_v2:isabella"
 
 OPENAI_VOICE_ALIASES: dict[str, str] = {
     "alloy": "avocado_v2:MAI_01",

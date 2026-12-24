@@ -633,7 +633,7 @@ export function PlaygroundPage() {
   const pageSize = 10;
 
   // Selected voice for Speech Tester
-  const [selectedVoiceId, setSelectedVoiceId] = useState("avocado_v2:MAI_01");
+  const [selectedVoiceId, setSelectedVoiceId] = useState("avocado_v2:isabella");
   const [selectedVoiceLang, setSelectedVoiceLang] = useState("");
   const [speechModel, setSpeechModel] = useState("muse-tts");
   const [speechSpeed, setSpeechSpeed] = useState("1.0");
@@ -1633,7 +1633,7 @@ export function PlaygroundPage() {
                     <Input
                       value={selectedVoiceId}
                       onChange={(e) => setSelectedVoiceId(e.target.value)}
-                      placeholder="e.g. avocado_v2:vdc_NOID25"
+                      placeholder="e.g. avocado_v2:isabella"
                       className="font-mono text-xs"
                     />
                   </div>
