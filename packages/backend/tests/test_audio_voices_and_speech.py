@@ -99,7 +99,7 @@ class TestVoiceCatalog(unittest.TestCase):
 
     def test_total_voices_and_exclusions(self):
         voices = list_voices()
-        self.assertEqual(len(voices), 43)
+        self.assertEqual(len(voices), 52)
 
         # Voices no longer in the Muse TTS catalog are removed
         all_ids = {v["id"] for v in voices}
@@ -175,7 +175,7 @@ class TestVoiceCatalog(unittest.TestCase):
         available = list_available_voice_languages()
         self.assertEqual(len(available), 3)
         total_count = sum(x["count"] for x in available)
-        self.assertEqual(total_count, 43)
+        self.assertEqual(total_count, 52)
         self.assertEqual(total_count, len(list_voices()))
 
         counts_map = {x["name"]: x["count"] for x in available}
@@ -184,9 +184,18 @@ class TestVoiceCatalog(unittest.TestCase):
             {
                 "English": 11,
                 "Vietnamese": 16,
-                "Japanese": 16,
+                "Japanese": 25,
             },
         )
+
+        # Japanese only lists native voices; Vietnamese has 6 native ones plus reviewed foreign accents
+        self.assertEqual({v["accent"] for v in list_voices(language="ja")}, {"Japanese"})
+        self.assertEqual(len(list_voices(language="vi", accent="Vietnamese")), 6)
+
+        # Kindly Scroll serves both languages and stays Japanese when no language is given
+        scroll_id = "avocado_v2:vd9341_ja_jp_05e99074"
+        self.assertEqual(resolve_voice(scroll_id)["tts_lang"], "ja")
+        self.assertEqual(resolve_voice(scroll_id, language="vi")["tts_lang"], "vi")
 
         # avocado_v2:p1a1_short is no longer in the Muse TTS catalog
         self.assertIsNone(resolve_voice("avocado_v2:p1a1_short"))
@@ -203,19 +212,19 @@ class TestVoiceCatalog(unittest.TestCase):
 
     def test_is_voice_allowed_and_filter(self):
         us_voice = resolve_voice("avocado_v2:isabella")  # English (tts_lang='en')
-        sprinkler = resolve_voice("Sprightly Sprinkler")  # Vietnamese (tts_lang='vi')
+        vi_voice = resolve_voice("Glad Kite")  # Vietnamese (tts_lang='vi')
 
         self.assertTrue(is_voice_allowed(us_voice, None))
         self.assertTrue(is_voice_allowed(us_voice, []))
         self.assertTrue(is_voice_allowed(us_voice, ["English"]))
         self.assertFalse(is_voice_allowed(us_voice, ["German", "Vietnamese"]))
 
-        self.assertTrue(is_voice_allowed(sprinkler, ["Vietnamese"]))
-        self.assertFalse(is_voice_allowed(sprinkler, ["English"]))
+        self.assertTrue(is_voice_allowed(vi_voice, ["Vietnamese"]))
+        self.assertFalse(is_voice_allowed(vi_voice, ["English"]))
 
         # list_voices with allowed_languages
         allowed = list_voices(allowed_languages=["Vietnamese", "Japanese"])
-        self.assertEqual(len(allowed), 32)
+        self.assertEqual(len(allowed), 41)
         self.assertTrue(
             all(
                 get_voice_language_group(v) in {"Vietnamese", "Japanese"}
@@ -230,7 +239,7 @@ class TestVoiceCatalog(unittest.TestCase):
         self.assertEqual(len(vn_only), 16)
         self.assertEqual(len(list_voices(language="vi")), 16)
 
-        # Query by "English" / "en" returns only 11 English voices (not all 43 with language='eng')
+        # Query by "English" / "en" returns only 11 English voices (not all 52 with language='eng')
         en_only = list_voices(
             language="English", allowed_languages=["English", "Vietnamese"]
         )
@@ -738,7 +747,7 @@ class TestAudioEndpoints(unittest.IsolatedAsyncioTestCase):
         data = json.loads(body.decode("utf-8"))
         self.assertIn("available_voice_languages", data)
         self.assertEqual(len(data["available_voice_languages"]), 3)
-        self.assertEqual(sum(item["count"] for item in data["available_voice_languages"]), 43)
+        self.assertEqual(sum(item["count"] for item in data["available_voice_languages"]), 52)
         self.assertIn("voice_languages", data)
 
         # Test legacy "English (US)" / "English (UK)" normalization in GET /admin/settings
@@ -774,7 +783,7 @@ class TestAudioEndpoints(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_voices_filtered_by_settings_languages(self):
-        # Enable 3 groups: English, Vietnamese, Japanese (11 + 16 + 16 = 43)
+        # Enable 3 groups: English, Vietnamese, Japanese (11 + 16 + 25 = 52)
         self.db.update_setting(
             "voice_languages",
             {
@@ -788,7 +797,7 @@ class TestAudioEndpoints(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(status, 200)
         data = json.loads(body.decode("utf-8"))
-        self.assertEqual(data["total"], 43)
+        self.assertEqual(data["total"], 52)
 
         # AND filter with query: ?language=English
         status, _, body = await call_asgi(
@@ -812,7 +821,7 @@ class TestAudioEndpoints(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(status, 200)
         ja_data = json.loads(body.decode("utf-8"))
-        self.assertEqual(ja_data["total"], 16)
+        self.assertEqual(ja_data["total"], 25)
 
         # AND filter with query: ?language=Vietnamese
         status, _, body = await call_asgi(
@@ -1345,7 +1354,7 @@ class TestAudioEndpoints(unittest.IsolatedAsyncioTestCase):
                 "POST",
                 "/v1/audio/speech",
                 headers=self.auth_headers + [(b"content-type", b"application/json")],
-                body=json.dumps({"input": "[whispers] [sad]", "voice": "Sprightly Sprinkler"}).encode("utf-8"),
+                body=json.dumps({"input": "[whispers] [sad]", "voice": "Glad Kite"}).encode("utf-8"),
             )
         self.assertEqual(status, 400)
         self.assertIn("no speakable text", body.decode("utf-8"))
@@ -1383,7 +1392,7 @@ class TestAudioEndpoints(unittest.IsolatedAsyncioTestCase):
                             {
                                 "model": "muse-tts",
                                 "input": "[laughs] Xin chào [whispers] bí mật [pause] nhé [unknown]",
-                                "voice": "Sprightly Sprinkler",
+                                "voice": "Glad Kite",
                                 "instructions": "Speak softly",
                             }
                         ).encode("utf-8"),

@@ -303,7 +303,7 @@ class TestVoicePreviewEndpoints(unittest.IsolatedAsyncioTestCase):
 
     async def test_duplicate_voice_id_preview_by_language(self):
         """Duplicate voice IDs across languages must resolve & cache independently per language."""
-        dup_id = "avocado_v2:miles"
+        dup_id = "avocado_v2:vd9341_ja_jp_05e99074"
         v_ja = resolve_voice(dup_id, language="Japanese")
         v_vi = resolve_voice(dup_id, language="Vietnamese")
         self.assertIsNotNone(v_ja)
@@ -341,7 +341,7 @@ class TestVoicePreviewEndpoints(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data_ja["language_group"], "Japanese")
         self.assertEqual(data_ja["sample_text"], SAMPLE_TEXTS["Japanese"])
         self.assertFalse(data_ja["cached"])
-        self.assertIn("avocado_v2__miles__Japanese.mp3", data_ja["url"])
+        self.assertIn("avocado_v2__vd9341_ja_jp_05e99074__Japanese.mp3", data_ja["url"])
 
         # Request Vietnamese preview for the same ID: must NOT hit Japanese cache
         with patch("services.audio_format.find_ffmpeg", return_value=None):
@@ -357,7 +357,7 @@ class TestVoicePreviewEndpoints(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data_vi["language_group"], "Vietnamese")
         self.assertEqual(data_vi["sample_text"], SAMPLE_TEXTS["Vietnamese"])
         self.assertFalse(data_vi["cached"])
-        self.assertIn("avocado_v2__miles__Vietnamese.mp3", data_vi["url"])
+        self.assertIn("avocado_v2__vd9341_ja_jp_05e99074__Vietnamese.mp3", data_vi["url"])
 
         # Verify audio bytes are isolated per language
         status, _, ja_bytes = await call_asgi(
